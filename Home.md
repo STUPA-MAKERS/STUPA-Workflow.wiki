@@ -20,6 +20,22 @@ Manager (TLS-Edge). Kein Cert-Handling und kein Keycloak im Stack selbst.
 - **[Testing & CI](Testing-CI)** — TDD-Workflow, die CI-Gates, lokal testen.
 - **[Deployment](Deployment)** — hinter dem Proxy Manager, Migrationen, Secrets.
 
+## Spezifikation (SRS/SDS)
+
+Verbindlicher Soll-Stand inkl. aller Change Requests 2026-06 (Budget-Hierarchie +
+Haushaltsjahre, Pflicht-Abstimmungsfrage, Abstimmungs-IA, Delegation-Lockout,
+Rollen-Bootstrap + Break-Glass, Admin-UX/Dashboard).
+
+- **[SRS — Requirements](SRS)** — funktionale + nicht-funktionale Anforderungen,
+  Change-Request-Changelog (§0).
+- **[SDS — Overview](SDS-Overview)** — Tech-Stack, Repo-Layout, Modul-Design.
+- **[SDS — Data-Model](SDS-Data-Model)** — DDL-nahes Datenmodell + Config-Schemas.
+- **[SDS — API](SDS-API)** — REST/WS-Spec, Fehler-Contract, Rate-Limits.
+- **[SDS — Flows](SDS-Flows)** — Sequenzen (Antrag/Vote/Budget/Bootstrap).
+- **[SDS — Security](SDS-Security)** — Threat-Model, Bootstrap/Break-Glass.
+- **[SDS — Deployment](SDS-Deployment)** — Compose, Env-Layout, Backup.
+- **[SDS — Testing](SDS-Testing)** — Test-Matrix je Modul.
+
 ## Stand
 
 Das Backend ist funktional über alle Kernmodule (Auth, Forms, Applications, Flow,
