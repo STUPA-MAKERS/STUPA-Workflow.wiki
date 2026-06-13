@@ -38,8 +38,35 @@ Rollen-Bootstrap + Break-Glass, Admin-UX/Dashboard).
 
 ## Stand
 
-Das Backend ist funktional über alle Kernmodule (Auth, Forms, Applications, Flow,
-Voting, Notifications, Audit, Budget). Das Frontend liefert den öffentlichen
-Apply-Wizard, die Status-Timeline und ein Dashboard; die internen Feature-Screens sind
-noch Platzhalter. Was geplant, aber nicht gebaut ist, steht auf jeder Seite explizit
-unter **Roadmap** — nicht zwischen den Zeilen.
+Das Backend ist funktional über alle Kernmodule. Implementiert und getestet:
+
+- **Auth** — OIDC/Keycloak (Authorization Code + PKCE, Server-Session) + Magic-Link für
+  Antragstellende (HMAC-gehashte Single-Use-Token). RBAC über Rollen, Permissions und
+  zeitlich begrenzte Zuweisungen.
+- **Forms** — versioniertes JSON mit Schema-Validierung (inkl. `visibleIf`/Compute via JsonLogic).
+- **Applications** — Antrag anlegen (öffentlich, Captcha + Rate-Limit), bearbeiten mit Versions-Diff,
+  Timeline, Kommentare, Anonymisierung.
+- **Flow** — deklarative Zustandsmaschine mit Guard-Evaluator (Whitelist-Operatoren, **kein `eval`**)
+  und Transition-Actions (notify/webhook/exportPdf/budget/openVote/…).
+- **Voting** — Quorum (Anzahl/Prozent), Mehrheiten (einfach/absolut/Zweidrittel), Tie-Break,
+  Geheimwahl (Stimme von Identität getrennt), Live-Abstimmung über WebSocket.
+- **Meetings & Protocol** — Sitzungen, Agenda, Abstimmungen, Protokoll-Rendering (Markdown→PDF)
+  und Finalisierung.
+- **Delegations** — Sitzungsgebundene Vertretungen mit optionalem Stimmrecht + Stellvertreter-Pool.
+- **Budget** — Kostenstellen-Baum (hierarchisch) mit Haushaltsjahren (FiscalYear), Top-Down-Zuteilung
+  (BudgetAllocation), Bindungs-Stages (requested→reserved→approved→paid), Ausgaben-Buchungen
+  (mit Rechnungs-Link), ZUGFeRD/Factur-X-Import.
+- **Invoices** — eigenständige Rechnungen (optional importiert), können Buchungen referenzieren.
+- **Notifications** — Mail-Templates (Jinja2, sandboxed, DE/EN), Event-gesteuert, Versand über
+  arq-Worker, granulare Notification Preferences pro Account.
+- **Audit** — append-only Hash-Kette (`sha256(prev || canonical)`), DB-Trigger gegen UPDATE/DELETE,
+  Ketten-Verifikation.
+- **Admin** — Site-Config (JSON-versioniert), Rollen-Verwaltung, Gremium-Verwaltung, Deadlines,
+  Notification-Settings, Webhooks.
+- **Webhooks** — Event-Dispatch mit SSRF-Schutz, Signing (HMAC).
+- **Files** — Anhänge in MinIO mit ClamAV-Integration (optional).
+
+Das Frontend liefert den öffentlichen Apply-Wizard, Status-Timeline und Dashboard; die Detail-Screens
+sind implementiert. Alle funktionalen Change Requests für Q2 2026 sind umgesetzt.
+
+Noch nicht gebaut (Roadmap): E2E-Test-Suite (Playwright).

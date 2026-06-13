@@ -59,8 +59,9 @@ npm ci
 npm start            # http://localhost:4200
 ```
 
-Der Mock-Interceptor (`USE_MOCK_API`, Default `true`) liefert In-Memory-Antworten, die
-SPA läuft also auch ohne API. Für echte Aufrufe `USE_MOCK_API` auf `false` setzen.
+Der Mock-Interceptor (`USE_MOCK_API`, Default `false`) kann für In-Memory-Antworten
+aktiviert werden, die SPA läuft also auch ohne API. Für echte Aufrufe (Default): die
+SPA spricht das echte Backend unter `/api` an.
 
 ## Tests
 
