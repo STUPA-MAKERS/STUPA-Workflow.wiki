@@ -1,196 +1,245 @@
 # Security
 
-Kurz und ehrlich: was tatsächlich implementiert ist. TLS terminiert ausschließlich der
-externe Nginx Proxy Manager — die App spricht intern plain HTTP und vertraut den
-`X-Forwarded-*`-Headern nur von `FORWARDED_ALLOW_IPS` (Default `127.0.0.1`, nie `*`).
+This page describes only the security controls already in place. It does not
+describe planned work. The external Nginx Proxy Manager terminates TLS. The app
+speaks plain HTTP internally. The app trusts `X-Forwarded-*` headers only from
+`FORWARDED_ALLOW_IPS`. The default value is `127.0.0.1`. Never set this value to
+`*`.
 
-## Authentifizierung
+## Authentication
 
-Zwei Identitätstypen, beide über `app/modules/auth/`.
+The platform supports two identity types. Both use `app/modules/auth/`.
 
-**OIDC/Keycloak (Mitglieder).** Authorization Code + PKCE (S256). `/auth/login` erzeugt
-`code_verifier`, `state` und `nonce` und legt sie in einem signierten, 10-Minuten-TTL
-Transaktions-Cookie ab. `/auth/callback` prüft `state` gegen das Cookie, tauscht den
-Code, verifiziert das `id_token` per RS256 über JWKS (mit Cache und Refresh bei
-unbekannter `kid`) inkl. `aud`/`iss`/`exp`/`nonce`, legt eine Server-Session an und
-setzt das Session-Cookie. Logout ist RP-Initiated (mit `id_token_hint`).
+**OIDC/Keycloak (members).** The platform uses the Authorization Code flow with
+PKCE (S256). The `/auth/login` route creates `code_verifier`, `state`, and
+`nonce` values. It stores these values in a signed transaction cookie with a
+10-minute TTL. The `/auth/callback` route checks `state` against the cookie
+value. It then exchanges the code and verifies the `id_token` with RS256 over
+JWKS. The verification checks `aud`, `iss`, `exp`, and `nonce`. The JWKS client
+caches keys and refreshes them when it sees an unknown `kid`. The route then
+creates a server session and sets the session cookie. Logout uses the
+RP-initiated flow with `id_token_hint`.
 
-**Magic-Link (Antragstellende).** Token aus `secrets.token_urlsafe(32)`, in der DB nur
-als `HMAC-SHA256(MAGIC_LINK_SECRET, token)` gespeichert — nie im Klartext. Verifikation
-mit `hmac.compare_digest` (konstante Zeit). Single-Use über atomares
-`WHERE used_at IS NULL`. Token sind an genau eine `application_id` + Scope (`edit`/`view`)
-gebunden; das Token reist im URL-Fragment, das Frontend postet es an
-`/auth/magic-link/verify` und bekommt ein HttpOnly-Cookie.
+**Magic link (applicants).** The system generates the token with
+`secrets.token_urlsafe(32)`. The database stores only
+`HMAC-SHA256(MAGIC_LINK_SECRET, token)`, never the plain token. Verification
+uses `hmac.compare_digest` for a constant-time check. Each token is single-use
+through an atomic `WHERE used_at IS NULL` check. A token binds to exactly one
+`application_id` and one scope, either `edit` or `view`. The token travels in
+the URL fragment. The frontend posts the token to `/auth/magic-link/verify` and
+receives an HttpOnly cookie in return.
 
 ## Sessions
 
-Signierte Cookies über `itsdangerous` (`URLSafeTimedSerializer`, konstante-Zeit-Prüfung
-beim Laden):
+The platform signs cookies with `itsdangerous` (`URLSafeTimedSerializer`). The
+check on load runs in constant time.
 
-- **Principal-Session** (OIDC) — opaker Server-Side-SID in der `auth_session`-Tabelle,
-  Cookie trägt nur den signierten SID. HttpOnly, `Secure` (wenn `COOKIE_SECURE`),
-  `SameSite=Lax`. TTL `SESSION_TTL_HOURS`.
-- **Applicant-Token** (Magic-Link) — signiert, an App-ID + Scope gebunden.
-- **OIDC-Transaktion** — ephemer, nur signiertes Cookie, 10 Min.
+- **Principal session** (OIDC) — An opaque server-side SID lives in the
+  `auth_session` table. The cookie holds only the signed SID. The cookie is
+  HttpOnly. It is `Secure` when `COOKIE_SECURE` is set. It uses `SameSite=Lax`.
+  The TTL is `SESSION_TTL_HOURS`.
+- **Applicant token** (magic link) — The token is signed. It binds to an
+  application ID and a scope.
+- **OIDC transaction** — The session is ephemeral. It uses only a signed
+  cookie, with a 10-minute TTL.
 
 ## RBAC
 
-Rollen, Permissions und zeitlich begrenzte Zuweisungen leben in der DB (`role`,
-`role_permission`, `role_assignment`, `group_mapping`). `resolve_principal()` sammelt
-gültige Zuweisungen (Zeitfenster `valid_from ≤ now < valid_until`), optional erweitert um
-OIDC-Gruppen→Rollen-Mappings, und aggregiert die Permissions. Default-Rollen
-(Migration 0003): **admin, member, manager, protocol, finance**.
+Roles, permissions, and time-bound assignments live in the database, in the
+`role`, `role_permission`, `role_assignment`, and `group_mapping` tables. The
+`resolve_principal()` function collects valid assignments within the time
+window `valid_from ≤ now < valid_until`. It can also add roles from OIDC
+group-to-role mappings. It then aggregates the permissions. Migration 0003
+defines the default roles: admin, member, manager, protocol, and finance.
 
-Durchgesetzt wird über FastAPI-Dependencies, nicht Decorators:
+The platform enforces RBAC with FastAPI dependencies, not decorators:
 
-- `require_principal(*perms)` — 401 ohne Principal, 403 ohne Permission
-- `require_group(group)` — Gruppenzugehörigkeit
-- `require_applicant(scope)` — Magic-Link-Scope (`edit`/`view`)
+- `require_principal(*perms)` — returns 401 without a principal, and 403
+  without the permission
+- `require_group(group)` — checks group membership
+- `require_applicant(scope)` — checks the magic link scope, either `edit` or
+  `view`
 
-### Permission-Katalog
+### Permission Catalog
 
-Der autoritative Permission-Katalog (`app/shared/permissions.py`) deckt:
+The `app/shared/permissions.py` file holds the authoritative permission
+catalog. It covers these areas.
 
-**Anträge** — `application.read`, `application.read_all`, `application.create`,
-`application.transition`, `application.manage`, `application.edit_any`, `application.export`.
+**Applications** — `application.read`, `application.read_all`,
+`application.create`, `application.transition`, `application.manage`,
+`application.edit_any`, `application.export`.
 
-**Forms & Flows** — `form.configure`, `flow.configure`.
+**Forms and flows** — `form.configure`, `flow.configure`.
 
-**Abstimmungen** — `vote.cast` (nur human per Ballot-Endpoint, kein API-Token), `vote.manage`.
+**Votes** — `vote.cast` (only a human uses this, through the ballot endpoint,
+never an API token), `vote.manage`.
 
-**Sitzungen & Protokoll** — `meeting.manage`, `meeting.delete_finalized`, `protocol.finalize`.
+**Meetings and protocols** — `meeting.manage`, `meeting.delete_finalized`,
+`protocol.finalize`.
 
-**Budget** — `budget.view`, `budget.structure` (Baum/HHJ/Zuteilungen), `budget.book`
-(Buchungen/Umbuchungen), `budget.export`.
+**Budget** — `budget.view`, `budget.structure` (tree, fiscal year,
+allocations), `budget.book` (bookings, transfers), `budget.export`.
 
 **Accounts** — `account.manage`.
 
-**Webhooks & Audit** — `webhook.manage`, `audit.read`, `audit.verify`.
+**Webhooks and audit** — `webhook.manage`, `audit.read`, `audit.verify`.
 
-**Per-Page Admin-Permissions** (granular, ab Migration 0019):
-- `admin.site` — Site-Konfiguration
-- `admin.gremien` — Gremium-Verwaltung
-- `admin.types` — Antrag-Typen
-- `admin.roles` — Rollen-Definitionen
-- `admin.users` — Benutzer + Rollenzuweisungen
-- `admin.group_mappings` — IdP-Gruppen → Rollen
-- `admin.gremium_roles` — Gremium-spezifische Rollen
-- `admin.delegations` — Delegationen/Stellvertreter
-- `admin.deadlines` — Fristen-Policies
-- `admin.notifications` — Benachrichtigungs-Konfiguration
+**Per-page admin permissions** (granular, since migration 0019):
+- `admin.site` — site configuration
+- `admin.gremien` — Gremium management
+- `admin.types` — application types
+- `admin.roles` — role definitions
+- `admin.users` — users and role assignments
+- `admin.group_mappings` — IdP groups to roles
+- `admin.gremium_roles` — Gremium-specific roles
+- `admin.delegations` — delegations and substitutes
+- `admin.deadlines` — deadline policies
+- `admin.notifications` — notification configuration
 
-**MCP** — `mcp.use` — OAuth-Token für Agenten (explizit zuweisbar, Admins haben Bypass).
+**MCP** — `mcp.use`: OAuth token for agents. An admin can assign this
+permission directly. Admins also bypass this check.
 
-## Öffentliche Endpunkte härten
+## Public Endpoint Hardening
 
-`POST /applications` und die Magic-Link-Endpunkte sind die einzigen ungeschützten
-Eingänge und entsprechend gehärtet (`app/modules/antiabuse/`):
+`POST /applications` and the magic link routes are the only unprotected entry
+points. The `app/modules/antiabuse/` module hardens both.
 
-- **Altcha (PoW).** `GET /altcha/challenge` liefert eine HMAC-SHA256-signierte
-  Challenge; `require_altcha()` verifiziert die Lösung in konstanter Zeit inkl.
-  Replay-Schutz (`SET NX` in Redis, In-Memory-Fallback). Echtes HMAC, kein Stub.
-- **Rate-Limit (Redis).** Pro IP und pro Mail-Adresse, konfigurierbar — z. B.
-  Magic-Link 5/h/IP + 3/h/Mail, Antrag 10/h/IP. 429 mit `Retry-After`.
-- **Body-Cap.** Content-Length-Prüfung vor dem Handler → 413 (zusätzlich zu nginx
-  `client_max_body_size`).
+- **ALTCHA (proof of work).** `GET /altcha/challenge` returns a challenge
+  signed with HMAC-SHA256. The `require_altcha()` function verifies the
+  solution in constant time. It also blocks replay with `SET NX` in Redis,
+  with an in-memory fallback. The platform uses real HMAC signing, not a stub.
+- **Rate limit (Redis).** The limit applies per IP address and per email
+  address, and an admin can configure it. For example, the magic link limit is
+  5 per hour per IP and 3 per hour per email address. The application limit is
+  10 per hour per IP. A blocked request gets a 429 status with a
+  `Retry-After` header.
+- **Body cap.** The platform checks `Content-Length` before it runs the
+  handler and returns 413 when the body is too large. This check adds to the
+  nginx `client_max_body_size` limit.
 
-## Eingangs-Validierung & Input-Härtung
+## Input Validation and Hardening
 
-**JsonLogic-Verschachtelung** — `visibleIf`/`compute` in Form-Feldern und Guard-/Action-
-Ausdrücken laufen über einen dedizierten Evaluator (`app/shared/jsonlogic.py`) mit
-Recursion-Tiefe-Cap (`_MAX_DEPTH = 64`), um `RecursionError` bei tief verschachtelten
-Eingaben zu blocken.
+**JsonLogic nesting.** The `visibleIf` and `compute` expressions in form
+fields, and in guard and action expressions, run through a dedicated evaluator
+in `app/shared/jsonlogic.py`. This evaluator caps recursion depth at
+`_MAX_DEPTH = 64`. The cap blocks a `RecursionError` from a deeply nested
+input.
 
-**Form-Validierungsmuster (ReDoS)** — Admin-verfasste Regex-Patterns in Form-Feldvalidierungen
-laufen synchron gegen anonyme Antworteingaben (`app/shared/config_schemas.py`). Die Schranken:
-- **Länge** ≤ 200 Zeichen (`_MAX_PATTERN_LEN`)
-- **Nested Unbounded Quantifiers** — Patterns mit katastrophalem Backtracking
-  (z. B. `(a+)+`) werden beim Speichern abgelehnt (Best-Effort-ReDoS-Detektor über
-  `re._parser`).
+**Form validation patterns (ReDoS).** An admin can write regex patterns for
+form field validation. These patterns run synchronously against anonymous
+answer input, in `app/shared/config_schemas.py`. The platform applies these
+limits:
+- **Length.** The pattern must not exceed 200 characters (`_MAX_PATTERN_LEN`).
+- **Nested unbounded quantifiers.** The platform rejects a pattern with
+  catastrophic backtracking, for example `(a+)+`, at save time. A best-effort
+  ReDoS detector checks this with `re._parser`.
 
-## Outbound-Webhooks: SSRF-Defence
+## Outbound Webhooks: SSRF Defense
 
-Webhooks sind HTTP POST an beliebige URLs (`app/modules/webhooks/ssrf.py`). Vor jedem
-Versand werden drei Kontrollpunkte geprüft:
+A webhook is an HTTP POST call to any URL, handled in
+`app/modules/webhooks/ssrf.py`. Before each send, the platform checks three
+control points.
 
-1. **Schema** — nur `http` oder `https`.
-2. **Allowlist** (optional) — Host muss in der pro-Webhook-Allowlist stehen.
-3. **Ziel-IP** — die aufgelöste IP (alle A/AAAA-Records) darf **nicht** non-global sein:
-   - Private/Loopback/Link-Local/Multicast/Reserved/Unspezifiziert blockiert → erfasst
-     auch `169.254.169.254` (EC2-Metadaten).
-   - IPv4-in-IPv6-Mappings (`::ffff:a.b.c.d`, `2002:a.b.c.d::/16`, NAT64-Präfix
-     `64:ff9b::/96`) werden vor der Prüfung entpackt, damit die *tatsächliche* interne IPv4
-     erkannt wird.
+1. **Scheme** — The platform allows only `http` or `https`.
+2. **Allowlist** (optional) — The host must appear in the per-webhook
+   allowlist.
+3. **Target IP** — The resolved IP, across all A and AAAA records, must not be
+   a non-global address.
+   - The platform blocks private, loopback, link-local, multicast, reserved,
+     and unspecified addresses. This also blocks `169.254.169.254`, the EC2
+     metadata address.
+   - The platform unwraps IPv4-in-IPv6 mappings before this check. This covers
+     `::ffff:a.b.c.d`, the `2002:a.b.c.d::/16` range, and the NAT64 prefix
+     `64:ff9b::/96`. Unwrapping lets the check find the real internal IPv4
+     address.
 
-**DNS-Rebinding** — die Auflösung passiert unmittelbar vor dem POST (Worker, zur Sende-Zeit)
-und prüft **alle** zurückgekommenen Records. Ein einzelner interner Record blockt den Versand.
-Ein TOCTOU zwischen Auflösung und TCP-Connect bleibt; die Egress-Policy des Workers (IP-Filter)
-ist die zweite Verteidigungslinie.
+**DNS rebinding** — The worker resolves the host name right before it sends
+the POST request, at send time. It checks every record it gets back. A single
+internal record blocks the send. A TOCTOU gap remains between resolution and
+the TCP connect step. The worker egress policy, an IP filter, forms the second
+line of defense.
 
-**IP-Pinning** — die validierte Ziel-IP wird via `pin_url()` in die URL eingebettet;
-der ursprüngliche `Host`-Header wird mitgesendet (für Routing/TLS-SNI), aber der Client
-verbindet sich zur geprüften IP-Literal statt erneut aufzulösen.
+**IP pinning** — The `pin_url()` function embeds the validated target IP in
+the URL. The platform still sends the original `Host` header, for routing and
+TLS SNI. The client connects to the checked IP literal instead of resolving
+the host name again.
 
-## Webhook-Signierung
+## Webhook Signing
 
-Webhooks werden mit HMAC-SHA256 signiert (`app/modules/webhooks/signing.py`):
+The platform signs webhooks with HMAC-SHA256, in
+`app/modules/webhooks/signing.py`.
 
-- **Header** — `X-Signature: sha256=<hexdigest>`, `X-Timestamp` (Unix-Sekunden),
-  `X-Webhook-Event` (Event-Name).
-- **Signatur-Input** — `"{timestamp}.{body}"` (kanonisches JSON) — der Timestamp
-  geht **mit ein**, was Replay-Schutz bietet: ein abgefangener Body kann nicht mit
-  frischem Timestamp erneut eingespielt werden (Stripe-Schema).
-- **Verifikation** — konstant-zeitiger HMAC-Vergleich; das per-Webhook-`secret` wird
-  nie geloggt/ausgegeben.
+- **Headers** — `X-Signature: sha256=<hexdigest>`, `X-Timestamp` in Unix
+  seconds, and `X-Webhook-Event` with the event name.
+- **Signature input** — The platform signs `"{timestamp}.{body}"`, with the
+  body as canonical JSON. The timestamp is part of the signed input, so this
+  design blocks replay. An attacker cannot replay a captured body with a fresh
+  timestamp. This follows the Stripe scheme.
+- **Verification** — The platform compares the HMAC in constant time. It
+  never logs or outputs the per-webhook `secret`.
 
-## Datei-Scans: ClamAV
+## File Scans: ClamAV
 
-Hochgeladene Anhänge werden mit ClamAV gescannt (`app/modules/files/scanner.py`,
-Settings `clamav_enabled`/`clamav_host`):
+The platform scans every uploaded attachment with ClamAV, in
+`app/modules/files/scanner.py`. This behavior depends on the
+`clamav_enabled` and `clamav_host` settings.
 
-- **Scanner** — `ClamdScanner` verbindet zu `clamd` via INSTREAM (TCP), timeout-aware.
-- **Protokoll** — `VirusScanner` abstrahiert den Transport; Tests nutzen Stubs.
-- **Verdict** — `clean` Boolean + optionale Signatur bei Fund.
-- **Fail-Closed** (Produktion) — ist `clamd` nicht erreichbar oder schlägt der Scan fehl,
-  wird die Datei blockiert (Retry im Worker); ohne `clamav_host` ist der Scan aus (Dev).
+- **Scanner** — The `ClamdScanner` class connects to `clamd` over INSTREAM
+  (TCP) and respects a timeout.
+- **Protocol** — The `VirusScanner` interface abstracts the transport layer.
+  Tests use stubs for this interface.
+- **Verdict** — The result is a `clean` boolean, plus an optional signature
+  name when the scan finds a threat.
+- **Fail closed** (production) — When `clamd` is unreachable, or the scan
+  fails, the platform blocks the file. The worker retries the scan later. In
+  development, without a `clamav_host` value, the scan stays off.
 
 ## Audit
 
-Append-only Hash-Kette (`sha256(prev || canonical)`), serialisiert per Advisory-Lock,
-auf DB-Ebene gegen UPDATE/DELETE/TRUNCATE per Trigger gesperrt (Migration 0006).
-`audit_writer`-Rolle bekommt nur INSERT/SELECT. Verifizierbar über
-`GET /admin/audit/verify`. Kein PII im Log.
+The audit log is an append-only hash chain, `sha256(prev || canonical)`. An
+advisory lock serializes writes to the chain. A database trigger blocks
+UPDATE, DELETE, and TRUNCATE at the database level, since migration 0006. The
+`audit_writer` role gets only INSERT and SELECT rights. `GET
+/admin/audit/verify` lets an admin verify the chain. The log holds no personal
+data.
 
-**Audited Mutations** (Beispiele, nicht exhaustiv):
+**Audited mutations** (examples, not a full list):
 - `application_created`, `application_updated`, `status_changed`
-- `budget_reserved`, `budget_booked` — Mutation von Budget-Daten
+- `budget_reserved`, `budget_booked` — changes to budget data
 - `protocol_finalized`, `vote_opened`, `vote_closed`
-- Alle Rollenzuweisungs-, Delegations-, Konfigurationsänderungen
+- All changes to role assignments, delegations, and configuration
 
-**Vote-Read-Scoping** — `GET /votes/{id}` ist gescoped auf den Lesekreis des Votes:
-nur für Sitzungs-Mitglieder/Teilnehmer oder mit `vote.manage`-Permission. Fremde
-Gremien können keine Fremde-Gremium-Votes lesen (→ 403).
+**Vote read scoping** — `GET /votes/{id}` limits reads to the vote read
+scope. Only meeting members, meeting participants, or a principal with the
+`vote.manage` permission can read a vote. A member of one Gremium cannot read
+a vote that belongs to another Gremium, and gets a 403 response.
 
-## Weitere Header & Defaults
+## Additional Headers and Defaults
 
-`SecurityHeadersMiddleware` setzt `X-Content-Type-Options: nosniff`,
-`Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` und eine restriktive
-`Permissions-Policy`. CORS ist bewusst nicht registriert (Cross-Origin aus). Pflicht-
-Secrets erzwingen min. 16 Zeichen.
+The `SecurityHeadersMiddleware` class sets `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and a restrictive
+`Permissions-Policy` header. The platform does not register CORS, by design,
+so cross-origin access stays off. Every required secret must have at least 16
+characters.
 
-## OAuth2-Scopes (MCP-Agenten)
+## OAuth2 Scopes (MCP Agents)
 
-Agenten verwenden OAuth2 `authorization_code` mit PKCE. Scopes kappen die Rechte auf
-die **Schnittmenge** aus RBAC-Permissions und Scope-Definitionen (`app/modules/auth/oauth.py`):
+An agent uses the OAuth2 `authorization_code` grant with PKCE. A scope caps
+the agent rights at the intersection of RBAC permissions and the scope
+definition, in `app/modules/auth/oauth.py`:
 
-- `read` — application.read, application.export, budget.view, budget.export, audit.read, audit.verify
-- `applications:write` — application.create, application.transition, application.manage
-- `votes:write` — vote.manage (**nicht** vote.cast — Abstimmen bleibt human)
+- `read` — application.read, application.export, budget.view, budget.export,
+  audit.read, audit.verify
+- `applications:write` — application.create, application.transition,
+  application.manage
+- `votes:write` — vote.manage. This scope never includes vote.cast. Voting
+  stays a human action.
 - `budget:write` — budget.structure, budget.book, account.manage
 - `meetings:write` — meeting.manage, protocol.finalize
 - `forms:write` — form.configure
 - `flows:write` — flow.configure
-- `admin:write` — alle admin.* + webhook.manage
+- `admin:write` — every admin.* permission, plus webhook.manage
 
-Scopes werden **nicht** kaskadiert (kein Scope beinhaltet einen anderen). Admins bleiben an den Scope
-gekappt — kein Admin-Bypass über Scopes. `vote.cast` und `mcp.use` sind nicht im Agent-Pool enthalten.
+Scopes never cascade. No scope includes another scope. An admin stays capped
+at the granted scope, with no admin bypass through scopes. The agent pool
+never includes `vote.cast` or `mcp.use`.

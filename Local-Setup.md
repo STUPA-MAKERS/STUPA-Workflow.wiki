@@ -1,57 +1,56 @@
 # Local Setup
 
-## Stack hochfahren
+## Start the Stack
 
-Voraussetzung: Docker + Docker Compose v2.
+Prerequisite: Docker and Docker Compose v2.
 
 ```bash
 git clone https://github.com/frederikbeimgraben/antragsplattform.git
 cd antragsplattform/deploy
-cp .env.example .env        # Werte einsetzen — siehe Configuration
-docker compose config -q    # Topologie validieren (optional)
+cp .env.example .env        # fill in values, see Configuration
+docker compose config -q    # validate the topology (optional)
 docker compose up -d --build
 ```
 
-Migrationen laufen automatisch: der One-Shot-Service `migrate` spielt `alembic upgrade
-head` ein und beendet sich; `api` und `worker` starten erst, wenn er erfolgreich durch
-ist (`depends_on: service_completed_successfully`). Kein manueller Migrationsschritt.
+Migrations run automatically. The one-shot service `migrate` runs `alembic upgrade head` and then
+exits. The services `api` and `worker` start only after `migrate` finishes successfully, through
+`depends_on: service_completed_successfully`. No step needs a manual migration.
 
-Danach:
+After that:
 
-- SPA — <http://127.0.0.1:8080/> (einziger Host-Port)
+- SPA — <http://127.0.0.1:8080/>, the only host port
 - Liveness — `/healthz` (web), `/api/health` (api)
-- OpenAPI — `/api/openapi.json`, Swagger-UI unter `/docs`
+- OpenAPI — `/api/openapi.json`. The Swagger UI is at `/docs`.
 
-> Beim ersten Start lädt ClamAV mehrere Minuten lang Signaturen. Das lange
-> `start_period` ist Absicht, kein Hänger.
+> On the first start, ClamAV downloads signatures for several minutes. The long `start_period` is
+> intentional, not a hang.
 
-### Smoke-Test
+### Smoke Test
 
 ```bash
-scripts/smoke.sh        # up + warten bis alle Services healthy
-scripts/smoke.sh down   # Stack inkl. Volumes abräumen
+scripts/smoke.sh        # start and wait until all services are healthy
+scripts/smoke.sh down   # remove the stack, including volumes
 ```
 
-## Backend ohne Compose
+## Backend Without Compose
 
-Für schnelle Iteration am Backend reicht eine lokale Postgres:
+For fast backend iteration, a local Postgres is enough.
 
 ```bash
 cd backend
 pip install -e '.[dev]'
 
 export DATABASE_URL=postgresql+asyncpg://app:pw@localhost/antrag
-export SESSION_SECRET=<≥16 Zeichen>
-export MAGIC_LINK_SECRET=<≥16 Zeichen>
+export SESSION_SECRET=<at least 16 characters>
+export MAGIC_LINK_SECRET=<at least 16 characters>
 
 alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-OIDC, SMTP und Altcha bleiben ohne ihre Env-Werte abgeschaltet — die App startet
-trotzdem.
+Without their env values, OIDC, SMTP, and Altcha stay disabled. The app still starts.
 
-## Frontend ohne Backend
+## Frontend Without Backend
 
 ```bash
 cd frontend
@@ -59,13 +58,12 @@ npm ci
 npm start            # http://localhost:4200
 ```
 
-Der Mock-Interceptor (`USE_MOCK_API`, Default `false`) kann für In-Memory-Antworten
-aktiviert werden, die SPA läuft also auch ohne API. Für echte Aufrufe (Default): die
-SPA spricht das echte Backend unter `/api` an.
+You can turn on the mock interceptor (`USE_MOCK_API`, default `false`) for in-memory responses.
+This lets the SPA run without an API. By default, the SPA calls the real backend at `/api`.
 
 ## Tests
 
-Siehe [Testing & CI](Testing-CI) für die volle Gate-Liste. Kurz:
+See [Testing & CI](Testing-CI) for the full list of gates. Short version:
 
 ```bash
 # Backend

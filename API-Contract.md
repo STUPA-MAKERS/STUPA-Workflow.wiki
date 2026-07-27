@@ -1,11 +1,11 @@
 # API Contract
 
-Alle Endpunkte hängen unter `/api`. OpenAPI-Schema: `/api/openapi.json`, Swagger-UI
-`/docs`, ReDoc `/redoc`.
+All endpoints live under `/api`. The OpenAPI schema is at `/api/openapi.json`. Swagger UI
+is at `/docs`. ReDoc is at `/redoc`.
 
-## Fehler — RFC 9457 (problem+json)
+## Errors — RFC 9457 (problem+json)
 
-Fehler kommen als `application/problem+json` mit dem Modell `ProblemDetail`
+Errors arrive as `application/problem+json` with the `ProblemDetail` model
 (`app/shared/errors.py`):
 
 ```json
@@ -20,76 +20,81 @@ Fehler kommen als `application/problem+json` mit dem Modell `ProblemDetail`
 }
 ```
 
-- `type` ist `app://error/{code}`, `code` ist stabil und aus dem Status abgeleitet:
-  `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`,
-  `payload_too_large`, `unsupported_media_type`, `validation_error`, `rate_limited`,
-  `service_unavailable`, `internal_error`.
-- `errors[]` listet Feldfehler (z. B. aus der Formular-/Request-Validierung).
-- `traceId` stammt aus der Request-Context-Middleware und steht auch im
-  `X-Trace-Id`-Response-Header.
-- 500er leaken keinen Stacktrace.
+- The `type` field is `app://error/{code}`. The `code` value is stable and comes from the
+  status. Possible values are `bad_request`, `unauthorized`, `forbidden`, `not_found`,
+  `conflict`, `gone`, `payload_too_large`, `unsupported_media_type`, `validation_error`,
+  `rate_limited`, `service_unavailable`, and `internal_error`.
+- The `errors[]` array lists field errors, for example from form or request validation.
+- The `traceId` value comes from the request-context middleware. It also appears in the
+  `X-Trace-Id` response header.
+- A 500 response never leaks a stack trace.
 
-`use_problem_json_contract(app)` schreibt das OpenAPI-Schema so um, dass alle
-4xx/5xx-Antworten auf `application/problem+json` + `ProblemDetail` zeigen.
+The `use_problem_json_contract(app)` function rewrites the OpenAPI schema. All 4xx and
+5xx responses then point to `application/problem+json` and `ProblemDetail`.
 
 ## camelCase
 
-Request- und Response-Bodies sind camelCase. Umgesetzt nicht über einen globalen
-Alias-Generator, sondern per Feld: snake_case-Felder mit explizitem
-`Field(alias="camelCase")`. Basismodell in `app/shared/config_schemas.py` setzt
-`populate_by_name=True` und `extra="forbid"` — unbekannte Felder werden abgelehnt.
+Request and response bodies use camelCase. The code does not use a global alias
+generator. Each snake_case field instead gets an explicit `Field(alias="camelCase")`. The
+base model in `app/shared/config_schemas.py` sets `populate_by_name=True` and
+`extra="forbid"`. The API rejects unknown fields.
 
-## Authentifizierung & Autorisierung
+## Authentication and Authorization
 
-### Principal (Session/OAuth-Bearer)
+### Principal (session or OAuth bearer)
 
-- **Session-Cookie**: `[settings.session_cookie_name]` (HttpOnly, Secure, SameSite=Lax).
-  Standard für Browser-Clients (OAuth2 OIDC-Login, Keycloak).
-- **OAuth-Access-Token**: `Authorization: Bearer apat_…` (Bearer-Schema, Scope-Token).
-  Nutzbar für MCP/API-Clients; Permissions werden auf den Token-Scope reduziert
+- **Session cookie**: `[settings.session_cookie_name]` (HttpOnly, Secure, SameSite=Lax).
+  This is the default for browser clients that use OAuth2 OIDC login through Keycloak.
+- **OAuth access token**: `Authorization: Bearer apat_…` (Bearer scheme, scoped token).
+  MCP and API clients can use this token. The token scope limits the permissions
   (`scope_permissions`, `app/deps.py`).
 
-**Abhängigkeiten**:
+**Dependencies**:
 
-- `get_current_principal()` → `Principal | None` — versucht erst OAuth-Bearer, dann
-  Session-Cookie. Nutzen für optionale Auth.
-- `require_principal(*perms)` → `Principal` — 401 ohne Auth, 403 ohne Permissions
-  (ALL-of-Prüfung). `Depends(require_principal("application.read", "admin.gremien"))`.
-- `require_any_permission(*perms)` → `Principal` — 403 wenn KEINE der Permissions
-  vorliegt (ANY-of-Prüfung), z. B. für shared Lesezugriffe auf mehrere Admin-Bereiche.
-- `require_group(group)` → `Principal` — 403 wenn Principal nicht in der Gremium-Gruppe.
+- `get_current_principal()` → `Principal | None`. It tries the OAuth bearer token first,
+  then falls back to the session cookie. Use this dependency for optional authentication.
+- `require_principal(*perms)` → `Principal`. It returns 401 without authentication and 403
+  without the required permissions (an ALL-of check). Example:
+  `Depends(require_principal("application.read", "admin.gremien"))`.
+- `require_any_permission(*perms)` → `Principal`. It returns 403 when none of the
+  permissions match (an ANY-of check). Use it for shared read access across several admin
+  areas.
+- `require_group(group)` → `Principal`. It returns 403 when the principal is not a member
+  of the Gremium group.
 
-### Applicant (Magic-Link-Scope)
+### Applicant (magic link scope)
 
-Anonyme oder tempore-authentifizierte Antragsautor:innen via Magic-Link-Token
-(signed JWT, nicht-Bearer-Format; landen als HttpOnly-Cookie oder direkt im Body/Header).
+Anonymous or temporarily authenticated application authors use a magic-link token, a
+signed JWT and not the Bearer format. The token arrives as an HttpOnly cookie or directly
+in the body or header.
 
-- Scope: `"view"` (read-only auf eigenen Antrag) oder `"edit"` (Antragsbearbeitung).
-- `get_current_applicant()` → `Applicant | None` — lädt aus Bearer-Token oder
-  `[settings.applicant_cookie_name]`-Cookie.
-- `require_applicant(scope="view")` → `Applicant` — 401 ohne Token, 403 wenn Scope
-  nicht ausreicht.
+- Scope: `"view"` for read-only access to the applicant's own application, or `"edit"` for
+  editing the application.
+- `get_current_applicant()` → `Applicant | None`. It loads the applicant from the bearer
+  token or the `[settings.applicant_cookie_name]` cookie.
+- `require_applicant(scope="view")` → `Applicant`. It returns 401 without a token and 403
+  when the scope is not enough.
 
-### Öffentliche Endpunkte
+### Public endpoints
 
-- `POST /applications` — Antrag anlegen (Altcha-Reserve für anonyme Einreichung,
-  Altcha-Befreiung für eingeloggte Nutzer:innen).
-- `GET /altcha/challenge` — Altcha-Challenge (CAPTCHA-Reserve).
-- `GET /site-config` — öffentliche Branding/Site-Config.
+- `POST /applications`: create an application. Anonymous submissions need an ALTCHA
+  check. Logged-in users skip the ALTCHA check.
+- `GET /altcha/challenge`: get an ALTCHA challenge for the CAPTCHA check.
+- `GET /site-config`: get the public branding and site configuration.
 
 ## Pagination
 
-Offset-basiertes Paging für List-Endpunkte (`app/shared/paging.py`):
+List endpoints use offset-based paging (`app/shared/paging.py`):
 
 ```json
 GET /api/…?limit=50&offset=0
 ```
 
-**Query-Parameter** (`PageParams`):
+**Query parameters** (`PageParams`):
 - `limit` (default: 50, max: 200)
 - `offset` (default: 0)
 
-**Response-Schema** (`Page[T]`):
+**Response schema** (`Page[T]`):
 ```json
 {
   "items": […],
@@ -99,48 +104,51 @@ GET /api/…?limit=50&offset=0
 }
 ```
 
-Cursor-Paging kann später modulweise ergänzt werden.
+A future update may add cursor paging on a per-module basis.
 
-## Status-Konventionen
+## Status Conventions
 
-Gewollte Antworten, die kein Fehler im engeren Sinn sind:
+These responses are intentional. They are not errors in the strict sense.
 
-- `POST /auth/magic-link` antwortet immer **202**, auch für unbekannte Adressen
-  (Anti-Enumeration).
-- `POST /auth/magic-link/verify` liefert **410** für abgelaufene/verbrauchte Token.
-- Bei aktiver, aber nicht konfigurierter OIDC antworten `/auth/login|callback` mit
-  **404** statt 5xx.
-- Rate-Limit → **429** mit `Retry-After`-Header. Body-Cap → **413**.
+- `POST /auth/magic-link` always answers **202**, even for an unknown address. This
+  prevents address enumeration.
+- `POST /auth/magic-link/verify` returns **410** for an expired or used token.
+- When OIDC is active but not configured, `/auth/login` and `/auth/callback` return
+  **404** instead of a 5xx status.
+- A rate limit returns **429** with a `Retry-After` header. A body-size cap returns
+  **413**.
 
-## Rate-Limiting & Payloads
+## Rate Limiting and Payloads
 
-- **Default-Write-Rate-Limit** (`DefaultWriteRateLimitMiddleware`): großzügiges
-  Limit auf allen schreibenden Endpunkten (POST/PATCH/DELETE); strengere,
-  endpunktspezifische Limits überschreiben es.
-- **Modul-spezifische Rate-Limits**: z. B. `rate_limit_magic_link`,
-  `rate_limit_applications`, `rate_limit_magic_link_verify` (`app/shared/antiabuse.py`).
-- **Payload-Caps**: `enforce_application_payload_limit`, `enforce_auth_payload_limit`
-  (Content-Length + gekapptes Lesen). Body-Validierung erfolgt auch nach dem Parsen.
+- **Default write rate limit** (`DefaultWriteRateLimitMiddleware`): a generous limit
+  applies to all write endpoints (POST, PATCH, DELETE). A stricter, endpoint-specific
+  limit can override it.
+- **Module-specific rate limits**: for example `rate_limit_magic_link`,
+  `rate_limit_applications`, and `rate_limit_magic_link_verify`
+  (`app/shared/antiabuse.py`).
+- **Payload caps**: `enforce_application_payload_limit` and `enforce_auth_payload_limit`
+  check the `Content-Length` header and cap the read size. Body validation also runs
+  after parsing.
 
-> Diese 4xx sind im Contract-Test (Schemathesis) bewusst erlaubt: die Checks
-> `unsupported_method` und `positive_data_acceptance` sind ausgenommen, weil
-> schema-valide ≠ semantisch gültig (siehe [Testing & CI](Testing-CI)).
+> The contract test (Schemathesis) allows these 4xx responses on purpose. It excludes the
+> `unsupported_method` and `positive_data_acceptance` checks, because a schema-valid
+> request is not always semantically valid. See [Testing and CI](Testing-CI).
 
-## Bearer-Token-Format
+## Bearer Token Format
 
-**Principal-Token** (OAuth-Access-Token): `apat_…` (Präfix-Kennzeichnung).
-Zeichenreihe in `Authorization: Bearer`-Header.
+**Principal token** (OAuth access token): `apat_…`. This prefix marks the token type. The
+client sends the token as a plain string in the `Authorization: Bearer` header.
 
-**Applicant-Token** (Magic-Link): Signierter JWT (HMAC-SHA256, `session_secret`).
-Kommt als `Authorization: Bearer` oder als `[applicant_cookie_name]`-Cookie; **nicht**
-mehr als Query-Parameter (`?t=…`), da Query-Token über Referer/History/Logs lecken
-(security.md §1).
+**Applicant token** (magic link): a signed JWT (HMAC-SHA256, `session_secret`). It arrives
+as `Authorization: Bearer` or as the `[applicant_cookie_name]` cookie. It no longer
+arrives as a query parameter (`?t=…`), because a query token can leak through the referer
+header, the browser history, or logs (security.md §1).
 
-## OpenAPI & Dokumentation
+## OpenAPI and Documentation
 
-- **OpenAPI-Schema**: `/api/openapi.json` (via `fastapi.openapi_schema`).
-- **Swagger-UI**: `/docs`.
+- **OpenAPI schema**: `/api/openapi.json` (via `fastapi.openapi_schema`).
+- **Swagger UI**: `/docs`.
 - **ReDoc**: `/redoc`.
-- Alle Fehler-Status werden einheitlich als `ProblemDetail`-Responses dokumentiert;
-  der Hook `use_problem_json_contract` schreibt 4xx/5xx auf `application/problem+json`
-  um.
+- All error statuses are documented consistently as `ProblemDetail` responses. The
+  `use_problem_json_contract` hook rewrites 4xx and 5xx responses to
+  `application/problem+json`.

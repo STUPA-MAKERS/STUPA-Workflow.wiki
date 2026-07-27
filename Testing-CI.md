@@ -1,25 +1,26 @@
-# Testing & CI
+# Testing and CI
 
 ## TDD
 
-Verbindlicher Workflow (siehe `CONTRIBUTING.md`): Red → Green → Refactor. Test zuerst,
-muss erst fehlschlagen, dann minimaler Code bis grün, dann aufräumen. Kein `skip`/`xfail`
-ohne verlinkten Grund. Nie direkt auf `main`.
+The project follows a mandatory Red-Green-Refactor workflow (see `CONTRIBUTING.md`).
+Write the test first. The test must fail before you write any code. Then write the
+smallest amount of code that makes the test pass. Then clean up the code. Do not use
+`skip` or `xfail` without a linked reason. Never commit directly to `main`.
 
-## Lokal testen
+## Local Testing
 
 Backend (`backend/`):
 
 ```bash
 pip install -e '.[dev]'
 ruff check .                              # Lint
-basedpyright                              # Typen, 0 Fehler
-pytest                                    # Unit-Suite (kein Docker, 1474 Tests)
-pytest --cov --cov-report=term-missing    # mit Coverage (Gate 85 %)
-pytest -m integration                     # testcontainers (Docker nötig)
+basedpyright                              # Types, 0 errors
+pytest                                    # Unit suite (no Docker, 1474 tests)
+pytest --cov --cov-report=term-missing    # with coverage (gate 85%)
+pytest -m integration                     # testcontainers (needs Docker)
 ```
 
-Gate für kritische Module (100 % Branch):
+Gate for critical modules (100% branch coverage):
 
 ```bash
 pytest --cov --cov-report=xml
@@ -31,120 +32,154 @@ Frontend (`frontend/`):
 ```bash
 npm ci
 npm run lint                # ESLint
-npx tsc --noEmit           # TypeScript-Check
-npm test -- --coverage     # Jest + Coverage (Gate 80 %)
-npm run build              # Angular-Build
-npx playwright test        # E2E-Tests (gegen echten Stack)
+npx tsc --noEmit           # TypeScript check
+npm test -- --coverage     # Jest and coverage (gate 80%)
+npm run build              # Angular build
+npx playwright test        # E2E tests (against the real stack)
 ```
 
-## Coverage-Gates
+## Coverage Gates
 
-- **Backend gesamt ≥ 85 %** (Lines + Branches) — `[tool.coverage.report] fail_under`,
-  bricht bereits im `be-unit`-Job.
-- **Frontend gesamt ≥ 80 %** — `jest.config.js` (statements 80, branches 70, functions 75,
-  lines 80).
-- **100 % Branch** für kritische Module — `auth`, `voting`, `flow`, `budget`,
-  `webhooks`, `audit`. Eigenes Gate via `scripts/coverage_critical.py`; greift
-  automatisch, sobald ein Modulpfad existiert (`webhooks` daher noch inaktiv).
+- **Backend total ≥ 85%** (lines and branches), enforced by
+  `[tool.coverage.report] fail_under`. This gate already fails the `be-unit` job.
+- **Frontend total ≥ 80%**, set in `jest.config.js` (statements 80, branches 70,
+  functions 75, lines 80).
+- **100% branch coverage** for critical modules: `auth`, `voting`, `flow`, `budget`,
+  `webhooks`, and `audit`. The `scripts/coverage_critical.py` script enforces a separate
+  gate. It activates automatically once a module path exists. The `webhooks` module path
+  does not exist yet, so this gate is still inactive for it.
 
-## Test-Strategie
+## Test Strategy
 
-### Backend (1474 Unit-Tests + Integration-Suite)
+### Backend (1474 unit tests and an integration suite)
 
-- **Unit-Suite (Default)**: `pytest --cov` lädt die App + Datenbank-URL aus `.env`, nutzt aber echte Sqlite/Postgres-URLs nur zur Settings-Validierung. Keine testcontainers, keine Docker — läuft überall. Markiert mit `pytest -m 'not integration and not e2e'` (Standardverhalten via `pyproject.toml` `addopts`).
+- **Unit suite (default)**: `pytest --cov` loads the app and the database URL from
+  `.env`. It uses real SQLite or Postgres URLs only to validate settings. It needs no
+  testcontainers and no Docker, so it runs anywhere. The marker
+  `pytest -m 'not integration and not e2e'` selects it by default, through the `addopts`
+  setting in `pyproject.toml`.
 
-- **Integration-Suite** (`pytest -m integration`): testcontainers starten Docker-Container (Postgres-16, Redis-7). Fixtures in `backend/tests/integration/conftest.py`:
-  - `_pg_urls`: Postgres-Container + Alembic-Migration auf `head` 
-  - `migrated`: liefert `(sync_url, async_url)` für Test-Engine + async-App
-  - `engine`: Sync-SQLAlchemy-Engine mit Truncate-Cleanup pro Test
-  - Redis-Container (redis-7-alpine) via `redis_url()` Fixture
+- **Integration suite** (`pytest -m integration`): testcontainers start Docker containers
+  for Postgres 16 and Redis 7. Fixtures live in `backend/tests/integration/conftest.py`:
+  - `_pg_urls`: starts a Postgres container and runs the Alembic migration to `head`.
+  - `migrated`: returns `(sync_url, async_url)` for the test engine and the async app.
+  - `engine`: a sync SQLAlchemy engine that truncates tables after each test.
+  - A Redis container (`redis-7-alpine`), provided by the `redis_url()` fixture.
 
-Beide Suiten sind unabhängig: Unit läuft schnell & überall (CI `be-unit`-Job), Integration braucht Docker (CI `be-integration`-Job, nach `be-unit`).
+Both suites are independent. The unit suite runs fast and works everywhere, in the
+`be-unit` CI job. The integration suite needs Docker, in the `be-integration` CI job,
+which runs after `be-unit`.
 
-### Frontend (Jest + Playwright)
+### Frontend (Jest and Playwright)
 
-- **Jest** (`npm test --coverage`): Unit- + Komponenten-Tests (`.spec.ts`), angelegt mit `@testing-library/angular`. Gate 80 % (statements/lines), 70 % (branches), 75 % (functions). Bootstrap-/Routen-Wiring-Dateien (Composition Root) ausgenommen — über Build + E2E abgedeckt.
+- **Jest** (`npm test --coverage`): unit and component tests (`.spec.ts`), written with
+  `@testing-library/angular`. The gate is 80% for statements and lines, 70% for branches,
+  and 75% for functions. Bootstrap and route-wiring files (the composition root) are
+  exempt. The build and the E2E suite cover them instead.
 
-- **ESLint** (`npm run lint`): Code-Stil + TS-Errors (`@angular-eslint/eslint-plugin`).
+- **ESLint** (`npm run lint`): checks code style and TypeScript errors
+  (`@angular-eslint/eslint-plugin`).
 
-- **TypeScript-Check** (`tsc --noEmit`): Typprüfung (tsconfig.app.json).
+- **TypeScript check** (`tsc --noEmit`): checks types against `tsconfig.app.json`.
 
-- **Angular-Build** (`npm run build`): Proof-of-Build; würde strukturelle Fehler (Template-Typ, fehlende Importe) fangen.
+- **Angular build** (`npm run build`): proves the app builds. It catches structural
+  errors, such as a template type error or a missing import.
 
-- **Playwright E2E** (`npx playwright test`): Deterministische Journeys gegen den **echten Compose-Stack** (kein Mock, seit #101 AUS). `scripts/e2e.sh` fährt den Stack hoch, seedet, läuft Playwright, räumt ab. Config:
-  - `workers: 1`, `fullyParallel: false` (serielle Ausführung, shared seeded application-type + admin session)
-  - `retries: 1` in CI, `0` lokal
-  - Locale: de-DE (erzwingt deutsche i18n-Strings)
-  - Screenshot/Video/Trace bei Fehler
-  - Timeout: 60s pro Test, 15s pro Expect
-  - Browser: Chromium (Desktop)
+- **Playwright E2E** (`npx playwright test`): runs deterministic journeys against the
+  **real compose stack**. It uses no mock, since pull request #101 removed it.
+  `scripts/e2e.sh` starts the stack, seeds data, runs Playwright, and tears down the
+  stack. Configuration:
+  - `workers: 1`, `fullyParallel: false`: serial execution, with a shared seeded
+    application type and a shared admin session.
+  - `retries: 1` in CI, `0` locally.
+  - Locale: `de-DE`, which forces German i18n strings.
+  - A screenshot, video, and trace on failure.
+  - Timeout: 60 seconds per test, 15 seconds per expect.
+  - Browser: Chromium (desktop).
 
-Offene Szenarien (async Voting, Live-Vote-WS, Protokoll→PDF, OIDC) sind als Follow-up-Issues in `e2e/README.md` ausgelagert — NICHT als Stubs.
+The team tracks open scenarios, such as async voting, the live-vote WebSocket,
+protocol-to-PDF, and OIDC, as follow-up issues in `e2e/README.md`. These are not stub
+tests.
 
-## CI-Pipeline (`.github/workflows/ci.yml`)
+## CI Pipeline (`.github/workflows/ci.yml`)
 
-Schnelle Stages zuerst, ein rotes PR blockiert (Branch-Protection). Jobs:
+Fast stages run first. A failing pull request check blocks the merge, through branch
+protection. Jobs:
 
-| Job | Was |
+| Job | What |
 |---|---|
-| `detect` | erkennt, ob `frontend/package.json` existiert (gated FE-Jobs) |
+| `detect` | checks whether `frontend/package.json` exists (gates the frontend jobs) |
 | `be-lint` | `ruff check` |
 | `be-typecheck` | `basedpyright` |
-| `be-unit` | `pytest --cov --cov-report=xml` (Gate 85 %), Coverage-XML als Artefakt |
-| `be-integration` | `pytest -m integration` (testcontainers PG/Redis) |
-| `be-contract` | Schemathesis gegen laufende App + echte Postgres + Migrationen |
-| `be-deps-audit` | `pip-audit` gegen aufgelöste Dependencies (CVE-Scan) |
-| `fe-unit` | ESLint, `tsc --noEmit`, Jest+Coverage (Gate 80 %), `npm run build` |
-| `e2e` | Playwright gegen echten Compose-Stack |
-| `coverage-gate` | kritische Module 100 % Branch (`coverage_critical.py`) |
-| `image-build-smoke` | Backend-Image bauen, Container-Smoke gegen `/api/health` |
-| `pytex` | ruff + basedpyright + pytest für `pytex/` (Standalone) |
-| `compose` | `docker compose config -q` validiert die Topologie |
-| `restore-smoke` | **opt-in**: Backup→Wipe→Restore→Verify (Label, Dispatch, Var) |
-| `real-stack-smoke` | **opt-in**: voller Stack + HTTP/WS-Kernflüsse (Label, Dispatch, Var) |
+| `be-unit` | `pytest --cov --cov-report=xml` (gate 85%), uploads the coverage XML as an artifact |
+| `be-integration` | `pytest -m integration` (testcontainers for Postgres and Redis) |
+| `be-contract` | Schemathesis against the running app, a real Postgres, and the migrations |
+| `be-deps-audit` | `pip-audit` against the resolved dependencies (CVE scan) |
+| `fe-unit` | ESLint, `tsc --noEmit`, Jest with coverage (gate 80%), `npm run build` |
+| `e2e` | Playwright against the real compose stack |
+| `coverage-gate` | 100% branch coverage for critical modules (`coverage_critical.py`) |
+| `image-build-smoke` | builds the backend image, then smoke-tests the container against `/api/health` |
+| `pytex` | ruff, basedpyright, and pytest for `pytex/` (standalone) |
+| `compose` | `docker compose config -q` checks the topology |
+| `restore-smoke` | **opt-in**: backup, wipe, restore, verify (label, dispatch, or variable) |
+| `real-stack-smoke` | **opt-in**: full stack, core HTTP and WebSocket flows (label, dispatch, or variable) |
 
-### Contract-Test
+### Contract Test
 
-Schemathesis läuft `--checks all`, aber mit zwei bewussten Ausnahmen:
-- `unsupported_method`: gehört in den Error-Contract-Handler (T-02), nicht hierher
-- `positive_data_acceptance`: schema-valide ≠ semantisch gültig — ein wohlgeformter, aber nicht existierender Magic-Link-Token liefert korrekt 410, ein zufälliger OIDC-`code` 400/404.
+Schemathesis runs with `--checks all`, but the team excludes two checks on purpose:
+- `unsupported_method`: this check belongs in the error-contract handler (T-02), not
+  here.
+- `positive_data_acceptance`: a schema-valid request is not always semantically valid. A
+  well-formed but nonexistent magic-link token correctly returns 410. A random OIDC
+  `code` correctly returns 400 or 404.
 
-Determinismus: `--seed 1337` + pinned Versionen (`schemathesis==4.21.1`, `hypothesis==6.155.2`) garantieren, dass der Lauf reproduzierbar bleibt (Seed-Pin verhindert Nichtdeterminismus durch Tool-Updates).
+Determinism: `--seed 1337` plus pinned versions (`schemathesis==4.21.1`,
+`hypothesis==6.155.2`) keep the run reproducible. The pinned seed prevents
+nondeterminism from tool updates.
 
 ### E2E
 
-Der `e2e`-Job läuft auf jeden PR gegen die deterministischen Specs. `scripts/e2e.sh`:
-- Startet echten Compose-Stack (COMPOSE_PROJECT_NAME eindeutig, `down -v` nach Abbruch)
-- Seedet Admin + Antragstyp (Fixture-State)
-- Läuft Playwright (serielle Worker=1)
-- Räumt auf (Down + Logs)
+The `e2e` job runs on every pull request against the deterministic specs.
+`scripts/e2e.sh` does the following:
+- Starts the real compose stack, with a unique `COMPOSE_PROJECT_NAME` and `down -v`
+  after an abort.
+- Seeds an admin account and an application type as fixture state.
+- Runs Playwright with one serial worker.
+- Cleans up, with `down` and logs.
 
-Playwright-Report wird als Artefakt hochgeladen (Beweis >0 Tests).
+The pipeline uploads the Playwright report as an artifact. This proves the suite ran
+more than zero tests.
 
-### Opt-In Jobs
+### Opt-in Jobs
 
-`restore-smoke` + `real-stack-smoke` sind teuer (voller Build, ClamAV-Load) und daher **opt-in**:
-- Manuell: Actions → Run workflow (workflow_dispatch)
-- Pro PR: Label `run-restore-smoke` / `run-real-stack-smoke` setzen
-- Dauerhaft: Repo-Variable `RUN_RESTORE_SMOKE` / `RUN_REAL_STACK_SMOKE` = `true`
+`restore-smoke` and `real-stack-smoke` are expensive, because of the full build and the
+ClamAV load. Both jobs are **opt-in**:
+- Manual: go to Actions, then Run workflow (`workflow_dispatch`).
+- Per pull request: set the label `run-restore-smoke` or `run-real-stack-smoke`.
+- Permanent: set the repository variable `RUN_RESTORE_SMOKE` or
+  `RUN_REAL_STACK_SMOKE` to `true`.
 
-Standardlauf (PR): beide erscheinen als *skipped* (neutral), blockieren nicht.
+On a normal pull request run, both jobs show as *skipped*. This is neutral and does not
+block the merge.
 
-## Pre-Commit
+## Pre-commit
 
 ```bash
 pip install pre-commit && pre-commit install
 ```
 
-Läuft vor jedem Commit (`.pre-commit-config.yaml`):
-- **ruff** (Lint + Format, Backend): `ruff check . --fix` + `ruff-format`
-- **basedpyright** (TypeCheck, Backend): Typen checken
-- Standard-Hooks: trailing-whitespace, end-of-file-fixer, check-yaml, etc.
+These hooks run before every commit (`.pre-commit-config.yaml`):
+- **ruff** (lint and format, backend): runs `ruff check . --fix` and `ruff-format`.
+- **basedpyright** (type check, backend): checks types.
+- Standard hooks: `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, and others.
 
-Die Hooks sind Backend-only (`files: ^backend/`). Frontend (ESLint/tsc) läuft nur im `fe-unit`-Job + lokal via `npm run lint` / `npx tsc`.
+The hooks apply only to the backend (`files: ^backend/`). The frontend checks, ESLint
+and `tsc`, run only in the `fe-unit` job and locally through `npm run lint` or
+`npx tsc`.
 
-## Branch-Protection (`main`)
+## Branch Protection (`main`)
 
-Pflicht-Checks: `be-lint`, `be-typecheck`, `be-unit`, `be-integration`, `be-contract`,
-`be-deps-audit`, `coverage-gate`, `image-build-smoke`, `pytex`, `compose`, plus `fe-unit`
-und `e2e` (wenn Frontend existiert). Review erforderlich, kein Force-Push, kein Bypass — auch für Admins.
+Required checks: `be-lint`, `be-typecheck`, `be-unit`, `be-integration`, `be-contract`,
+`be-deps-audit`, `coverage-gate`, `image-build-smoke`, `pytex`, and `compose`. It also
+requires `fe-unit` and `e2e` when the frontend exists. The branch needs a review. It
+blocks force-push and blocks bypass, even for admins.

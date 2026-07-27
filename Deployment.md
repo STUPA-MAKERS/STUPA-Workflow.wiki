@@ -1,152 +1,188 @@
 # Deployment
 
-Ein Compose-Stack auf einer VM, hinter einem **externen** Nginx Proxy Manager.
+A compose stack runs on one VM, behind an **external** Nginx Proxy Manager.
 
-## Topologie
+## Topology
 
-Einziger Host-Port ist `web` auf `127.0.0.1:8080`. Alle anderen Container hängen nur am
-internen Netz — kein Internet-Ingress. Egress bleibt offen (Worker: SMTP/WebDAV/Webhooks,
-pytex: tectonic-Bundle offline, api: OIDC).
+The only host port is `web` at `127.0.0.1:8080`. All other containers connect only to
+the internal network. This blocks all internet ingress. Egress stays open for these
+cases. The worker container uses it for SMTP, WebDAV, and webhooks. The pytex container
+needs no live network, because it caches the tectonic bundle. The api container uses
+egress for OIDC.
 
-| Service | Rolle |
+| Service | Role |
 |---|---|
-| `web` | nginx; serviert die gebaute SPA, routet `/api` → `api` |
-| `migrate` | One-Shot: `alembic upgrade head`, dann Exit |
-| `api` | FastAPI (uvicorn `--proxy-headers`) |
-| `worker` | arq (Mail, nächtlicher Budget-Rollup, Webhooks) |
+| `web` | Runs nginx. Serves the built SPA and routes `/api` requests to `api`. |
+| `migrate` | One-time job. Runs `alembic upgrade head`, then exits. |
+| `api` | FastAPI app, served by uvicorn with the `--proxy-headers` flag. |
+| `worker` | arq worker for mail, the nightly budget rollup, and webhooks. |
 | `postgres` | PostgreSQL 16 |
-| `redis` | Redis 7 (arq-Broker, Rate-Limit, Altcha-Replay) |
-| `minio` | S3-Objektspeicher |
-| `clamav` | Virenscan |
-| `pytex` | interner Markdown→PDF-Renderer (egress-isolated) |
-| `altcha` | ALTCHA Sentinel (Captcha-Verifier) |
-| `backup` | Tägliches verschlüsseltes Backup (prod-Profil) |
+| `redis` | Redis 7. Used as the arq broker, for rate limits, and for ALTCHA replay checks. |
+| `minio` | S3 object storage |
+| `clamav` | Virus scanner |
+| `pytex` | Internal Markdown to PDF renderer, egress isolated |
+| `altcha` | ALTCHA Sentinel, the captcha verifier |
+| `backup` | Daily encrypted backup job, part of the prod profile |
 
-Netze: `internal` (bridge, keine Ports, Egress erlaubt), `pytex_net` (egress-isoliert, `internal: true`, nur für Rendering) und `proxy` (in prod das vom Nginx Proxy Manager verwaltete Netz — dort `external: true` setzen und referenzieren).
+The stack uses three networks. The `internal` network is a bridge network. It has no
+published ports and it allows egress. The `pytex_net` network is egress isolated. It
+sets `internal: true` and it serves only the renderer. The `proxy` network is the
+network that Nginx Proxy Manager manages in production. Set `external: true` for it and
+reference it there.
 
-## Web-Image
+## Web Image
 
-`deploy/web/Dockerfile` baut zweistufig vom Repo-Root: Stage 1 baut mit Node 22 das
-Angular-Frontend (via `npm ci` + `npm run build` mit `defaultConfiguration: production`), 
-Stage 2 serviert das Ergebnis per nginx 1.27-alpine. `web/nginx.conf` ist ins Image gebacken
-**und** zusätzlich gemountet — prod-Edits (z. B. `real_ip`-CIDR des Proxy Managers) gehen damit ohne Rebuild.
+`deploy/web/Dockerfile` builds the image in two stages from the repository root. Stage 1
+uses Node 22 to build the Angular frontend. It runs `npm ci` and then `npm run build`
+with `defaultConfiguration: production`. Stage 2 serves the result with nginx
+1.27-alpine. The image bakes in `web/nginx.conf` **and** also mounts it. This lets you
+edit production values, for example the proxy manager's `real_ip` CIDR, without a
+rebuild.
 
-### nginx-Routing und Security-Header
+### nginx Routing and Security Headers
 
-Die Konfiguration in `deploy/web/nginx.conf` definiert:
+The configuration in `deploy/web/nginx.conf` sets:
 
-- **real_ip**: erkennt die echte Client-IP vom Proxy-Manager über `X-Forwarded-For`.
-- **Datei-Uploads**: zwei regex-locations mit erhöhten Body-Size-Limits (11 MB):
-  - `/api/applications/[^/]+/attachments` — Anhänge (primäres Limit am Edge, Defense-in-Depth mit App-Caps)
-  - `/api/invoices/(parse|file)` — Rechnungs-Upload (ZUGFeRD/PDF; oft > 1 MB)
-  - Allgemeines `/api/` — 1 MB (fängt auch `Transfer-Encoding: chunked` ohne `Content-Length`)
-- **WebSocket-Upgrade** für Live-Vote unter `/api/ws/` (3600s read-timeout).
-- **OAuth2-Discovery** (RFC 8414/9728): `/\.well-known/oauth-(authorization-server|protected-resource)` für MCP-Clients.
-- **Security-Header** (alle mit `always`):
+- **real_ip**: Finds the real client IP from the proxy manager through
+  `X-Forwarded-For`.
+- **File uploads**: Two regex locations with a higher body size limit of 11 MB:
+  - `/api/applications/[^/]+/attachments`: attachments. This is the primary limit at
+    the edge. It works together with the app-level caps, for defense in depth.
+  - `/api/invoices/(parse|file)`: invoice uploads (ZUGFeRD or PDF files). These files
+    are often larger than 1 MB.
+  - General `/api/`: 1 MB. This limit also catches `Transfer-Encoding: chunked`
+    requests that have no `Content-Length`.
+- **WebSocket upgrade** for live voting at `/api/ws/`, with a 3600-second read timeout.
+- **OAuth2 discovery** (RFC 8414 and RFC 9728):
+  `/\.well-known/oauth-(authorization-server|protected-resource)` for MCP clients.
+- **Security headers** (all set with `always`):
   - `X-Content-Type-Options: nosniff`
   - `Referrer-Policy: strict-origin-when-cross-origin`
   - `X-Frame-Options: DENY`
   - `Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
 
-## Backend-Image (api + worker)
+## Backend Image (api + worker)
 
-`backend/Dockerfile` baut auf Python 3.13-slim. Beide `api` und `worker` teilen sich dieses Image;
-der Unterschied liegt im `command` (uvicorn vs. arq). Wichtige Features:
+`backend/Dockerfile` builds on Python 3.13-slim. The `api` and `worker` services share
+this image. The difference is the `command`. It runs uvicorn for `api` and arq for
+`worker`. Key features:
 
-- **Non-root Benutzer**: `appuser` (UID 10001) — Defense-in-Depth gegen Container-Escape.
-- **Alembic-Migrationen**: liegen im Image (`migrations/`, `alembic.ini`), damit fresh-DB-Init
-  möglich ist.
-- **MCP-Paket**: `api` mountet `/opt/mcp:ro` aus dem Repo-Root, um `GET /api/mcp/package`
-  zu bedienen (Build-Context ist nur `../backend`).
-- **libmagic1**: für MIME-Sniffing (python-magic, T-13).
-- **Health-Check**: `python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"`
+- **Non-root user**: `appuser` (UID 10001). This gives defense in depth against
+  container escape.
+- **Alembic migrations**: The image includes `migrations/` and `alembic.ini`. This lets
+  you initialize a fresh database.
+- **MCP package**: `api` mounts `/opt/mcp:ro` from the repository root. This serves
+  `GET /api/mcp/package`. The build context is only `../backend`.
+- **libmagic1**: Used for MIME sniffing (python-magic, ticket T-13).
+- **Health check**: `python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"`
 
-## Migrationen
+## Migrations
 
-`migrate` läuft als One-Shot **vor** `api`/`worker`; beide haben
-`depends_on: migrate: service_completed_successfully` und starten erst nach Erfolg.
-`alembic upgrade head` ist idempotent — schon eingespielte Revisionen werden übersprungen.
-Daher gilt auch beim Update:
+`migrate` runs once, **before** `api` and `worker`. Both services set
+`depends_on: migrate: service_completed_successfully`. They start only after `migrate`
+succeeds. `alembic upgrade head` is idempotent. It skips revisions that are already
+applied. This rule also applies at update time:
 
 ```bash
 cd deploy
-docker compose up -d --build   # zieht neue Images, migrate spielt offene Revisionen ein
+docker compose up -d --build   # pulls new images, migrate applies open revisions
 ```
 
-Optional läuft `migrate` unter einem eigenen DB-User (`DB_MIGRATION_URL`), getrennt vom
-Laufzeit-User der App. Der migrate-Container nutzt dasselbe Backend-Image und `restart: "no"`.
+You can run `migrate` under its own database user, set by `DB_MIGRATION_URL`. This user
+differs from the app's runtime user. The migrate container uses the same backend image
+and it sets `restart: "no"`.
 
-## pytex — Egress-Isolated Renderer
+## pytex: Egress-Isolated Renderer
 
-Interner Renderer (`pytex/`), FastAPI um `pytex_api.render_blob`. 
+The `pytex/` service is an internal renderer. It is a FastAPI wrapper around
+`pytex_api.render_blob`.
 
-- **Netz**: nur auf `pytex_net` mit `internal: true` — KEIN egress, damit der Container zur Laufzeit
-  kein Internet (nicht einmal die Tectonic-Bundle-Fetch) hat.
-- **Cache-Warmup**: tectonic-Bundle wird **beim Build** (network verfügbar) ins `/cache-seed`
-  geladen. Entrypoint seedet das `pytex_cache`-Volume von dort — der Runtime-Container ist
-  dann offline (#sec-audit, verhindert shell-escape Exfiltration).
-- **tectonic v0.15.0**: deterministische sha256-verifizierte GitHub-Release-Binaries (static
-  musl), keine Download-per-Request.
-- **Endpoints**: `POST /render` (Markdown + Frontmatter → PDF/`.tex`), `GET /health` für Healthcheck.
-- **Non-root**: `pytex` (UID 10001), mit vollständigem Zugriff auf `/cache` für Seed-Copy.
-- **Trust-Level**: Default `trusted` — läuft mit vollem Toolchain-Zugriff, **darf nie** einen
-  Host-Port bekommen; erreichbar nur intern über `api` und `worker` via `pytex_net`.
+- **Network**: Only on `pytex_net`, with `internal: true`. This blocks all egress, so
+  the container has no internet access at runtime, not even to fetch the tectonic
+  bundle.
+- **Cache warmup**: The build stage loads the tectonic bundle into `/cache-seed`. The
+  network is available at build time. The entrypoint script seeds the `pytex_cache`
+  volume from `/cache-seed`. The runtime container is then offline (ticket #sec-audit).
+  This design blocks shell-escape exfiltration.
+- **tectonic v0.15.0**: The image uses deterministic, sha256-verified GitHub release
+  binaries (static musl). It does not download anything per request.
+- **Endpoints**: `POST /render` converts Markdown and front matter into a PDF or `.tex`
+  file. `GET /health` serves the health check.
+- **Non-root**: The `pytex` user (UID 10001) has full access to `/cache`, for the seed
+  copy.
+- **Trust level**: The default is `trusted`. It runs with full toolchain access. It
+  **must never** get a host port. Only `api` and `worker` can reach it, through
+  `pytex_net`.
 
 ## Backup & Restore (T-42)
 
-Der `backup`-Service läuft nur im **prod-Profil** (`--profile prod`). Es speichert täglich ein
-**verschlüsseltes** Backup (age-Kryptographie) mit:
+The `backup` service runs only in the **prod profile** (`--profile prod`). It saves a
+daily **encrypted** backup, using age encryption, with:
 
-- **PostgreSQL**: `pg_dump --format=custom` (Kompression, selektives Restore)
-- **MinIO**: `mc mirror` des Bucket (Anhänge + PDFs)
-- **Zielformat**: ein `antrag-<UTC-Zeitstempel>.tar.age` im `backups`-Volume
-- **Cron**: `BACKUP_CRON` in `.env` (Default: `17 2 * * *`, 02:17 UTC täglich)
-- **Retention**: `BACKUP_RETENTION_DAYS` (Default: 14 Tage); ältere Artefakte werden gepruned
-- **Off-host**: optional via `BACKUP_OFFHOST_RSYNC_TARGET` (rsync-Push, Transport-Sache)
+- **PostgreSQL**: `pg_dump --format=custom`. This gives compression and lets you
+  restore selected data.
+- **MinIO**: `mc mirror` copies the bucket. This includes attachments and PDFs.
+- **Output format**: one `antrag-<UTC-Zeitstempel>.tar.age` file in the `backups`
+  volume.
+- **Cron**: `BACKUP_CRON` in `.env`. The default is `17 2 * * *`, which runs daily at
+  02:17 UTC.
+- **Retention**: `BACKUP_RETENTION_DAYS`, default 14 days. The service prunes artifacts
+  older than this.
+- **Off-host copy**: Optional, through `BACKUP_OFFHOST_RSYNC_TARGET`. This pushes the
+  backup with rsync as the transport.
 
-### Verschlüsselung
+### Encryption
 
-- **Public-Key** (encrypt-only) → `BACKUP_AGE_RECIPIENT` in `.env` — muss gesetzt sein, sonst startet der Service nicht.
-- **Private Key** → **off-host** sicher verwahren (nie im Repo, nie dauerhaft im Stack).
-- Restore braucht den privaten Key: `deploy/backup/secrets/age.key` (gitignored, ro gemountet).
+- **Public key** (encrypt only): Set in `BACKUP_AGE_RECIPIENT`, in `.env`. If you do not
+  set it, the service does not start.
+- **Private key**: Store it **off host**, in a secure place. Never store it in the
+  repository or permanently in the stack.
+- Restore needs the private key, at `deploy/backup/secrets/age.key`. This path is
+  gitignored and mounted read-only.
 
-### Betrieb
+### Operation
 
-Manueller Lauf (z. B. vor einem Update):
+Manual run, for example before an update:
 ```bash
 docker compose --profile backup run --rm backup backup.sh
 ```
 
-Restore (destruktiv — überschreibt DB/MinIO, fragt nach oder `FORCE=1`):
+Restore (destructive: it overwrites the database and MinIO, and it asks for
+confirmation unless you set `FORCE=1`):
 ```bash
-docker compose stop api worker                    # App pausieren
+docker compose stop api worker                    # pause the app
 docker compose --profile backup run --rm backup \
   restore.sh /backups/antrag-<ZEITSTEMPEL>.tar.age
-docker compose up -d                               # App wieder starten
+docker compose up -d                               # start the app again
 ```
 
-Volltest (Seed → Backup → Destroy → Restore → Check):
+Full test (seed, backup, destroy, restore, check):
 ```bash
 scripts/restore-smoke.sh
 ```
 
 ## Secrets
 
-Alle in `deploy/.env` (Vorlage `.env.example`), nie im Repo. Pflicht: `DATABASE_URL`,
-`SESSION_SECRET`, `MAGIC_LINK_SECRET`. OIDC/SMTP/Altcha/Backup schalten sich frei, sobald ihre
-Werte gesetzt sind. Volle Referenz: [Configuration](Configuration).
+All secrets live in `deploy/.env`. Use `.env.example` as the template. Never commit
+secrets to the repository. These variables are required: `DATABASE_URL`,
+`SESSION_SECRET`, and `MAGIC_LINK_SECRET`. OIDC, SMTP, ALTCHA, and backup features turn
+on automatically once you set their values. See [Configuration](Configuration) for the
+full reference.
 
 ## Proxy Manager
 
-Der externe NPM terminiert TLS und proxyt auf `web` (`127.0.0.1:8080` oder über das `proxy`-Netz).
-Die App vertraut `X-Forwarded-*` nur von `FORWARDED_ALLOW_IPS` — dort die IP/das Netz des Proxy
-Managers eintragen, **nie** `*`.
+The external Nginx Proxy Manager ends TLS and proxies requests to `web`, either at
+`127.0.0.1:8080` or through the `proxy` network. The app trusts `X-Forwarded-*` headers
+only from `FORWARDED_ALLOW_IPS`. Enter the proxy manager's IP address or network there.
+**Never** enter `*`.
 
-## Betriebshinweise
+## Operational Notes
 
-- ClamAV lädt beim ersten Start mehrere Minuten Signaturen (langes `start_period: 300s`) —
-  das ist der bekannte Timing-Punkt beim Hochfahren.
-- `worker` wartet nur bis `clamav` gestartet ist (nicht bis healthy), damit nicht auf die
-  Signatur-Nachladung blockiert wird — Scan-Tasks retryen, bis clamd bereit ist.
-- Liveness: `/healthz` (web, nginx), `/api/health` (api), `/health` (pytex), `arq --check` (worker).
-- Smoke: `scripts/smoke.sh` fährt hoch und wartet bis alle Services healthy sind.
+- ClamAV loads its virus signatures for several minutes on first start. It sets a long
+  `start_period: 300s` value. This is a known timing point during startup.
+- `worker` waits only until `clamav` has started, not until it is healthy. This avoids
+  a block on the signature reload. Scan tasks retry until clamd is ready.
+- Liveness checks: `/healthz` for web (nginx), `/api/health` for api, `/health` for
+  pytex, and `arq --check` for worker.
+- Smoke test: `scripts/smoke.sh` starts the stack and waits until all services are
+  healthy.

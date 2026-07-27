@@ -1,77 +1,77 @@
 # Branching & Releases
 
-Bewusst leichtgewichtig: **trunk-basiert** mit geschütztem `main` und **tag-basierter
-Auslieferung**. Kein langlebiger `develop`-Branch, kein GitFlow — der Overhead lohnt
-sich für ein Single-VM-`docker compose`-Deployment nicht.
+This project uses a deliberately light branch model: **trunk-based** development with a protected
+`main` branch and **tag-based releases**. There is no long-lived `develop` branch and no GitFlow.
+The overhead does not pay off for a single-VM `docker compose` deployment.
 
 ## Branches
 
-| Branch | Zweck | Regeln |
+| Branch | Purpose | Rules |
 |---|---|---|
-| `main` | immer grün, immer deploybar | **protected**: PR + grünes CI + 1 Review, kein direkter Push, lineare History |
-| `feat/*` | neue Funktion | kurzlebig, ab `main`, Squash-Merge, nach Merge löschen |
-| `fix/*` | Bugfix | wie `feat/*` |
-| `chore/*`, `docs/*` | Wartung, Doku, CI | wie `feat/*` |
-| `hotfix/*` | dringender Prod-Fix | ab dem laufenden Release-**Tag**, PR → `main`, danach Patch-Tag |
+| `main` | always green, always deployable | **protected**: PR plus green CI plus 1 review, no direct push, linear history |
+| `feat/*` | new feature | short-lived, branches from `main`, squash merge, delete after merge |
+| `fix/*` | bug fix | same as `feat/*` |
+| `chore/*`, `docs/*` | maintenance, docs, CI | same as `feat/*` |
+| `hotfix/*` | urgent production fix | branches from the current release **tag**, PR to `main`, then a patch tag |
 
-Arbeitszweige sind **kurzlebig** (Tage, nicht Wochen) und werden regelmäßig auf `main`
-rebased/gemerged, damit Konflikte klein bleiben.
+Working branches are **short-lived**, lasting days and not weeks. The team rebases or merges them
+onto `main` often, so conflicts stay small.
 
-## Releases (SemVer-Tags)
+## Releases (SemVer Tags)
 
-Produktion läuft auf einem **Tag**, nicht auf `main`-HEAD. Versionen nach
-[SemVer](https://semver.org/lang/de/): `vMAJOR.MINOR.PATCH`.
+Production runs on a **tag**, not on the `main` HEAD. Versions follow [SemVer](https://semver.org/):
+`vMAJOR.MINOR.PATCH`.
 
-- **MAJOR** — inkompatible API-/Datenmodell-Brüche.
-- **MINOR** — neue, abwärtskompatible Funktion.
-- **PATCH** — abwärtskompatible Bugfixes/Hotfixes.
+- **MAJOR** — incompatible breaks in the API or the data model.
+- **MINOR** — a new, backward-compatible feature.
+- **PATCH** — backward-compatible bug fixes or hotfixes.
 
-Ablauf:
+Sequence:
 
 ```
-feat/x ──PR──▶ main ──tag v1.2.0──▶ CI baut Images, taggt sie, deployt
+feat/x ──PR──▶ main ──tag v1.2.0──▶ CI builds images, tags them, deploys
                  ▲
-hotfix/y ──PR────┘   (ab v1.2.0)   ──tag v1.2.1──▶ Deploy
+hotfix/y ──PR────┘   (from v1.2.0)  ──tag v1.2.1──▶ Deploy
 ```
 
-1. Änderungen landen via PR auf `main` (CI grün, Review).
-2. Release = annotiertes Tag auf `main`: `git tag -a v1.2.0 -m "…" && git push --tags`.
-3. CI baut die Container-Images, markiert sie mit dem Tag und deployt den Stand.
-4. **Rollback** = Re-Deploy des Vorgänger-Tags (die Images sind unveränderlich getaggt).
+1. Changes land on `main` through a PR, with green CI and a review.
+2. A release is an annotated tag on `main`: `git tag -a v1.2.0 -m "…" && git push --tags`.
+3. CI builds the container images, tags them with the release tag, and deploys that state.
+4. **Rollback** means CI redeploys the previous tag. The images carry immutable tags.
 
-So ist jederzeit reproduzierbar, welcher Commit produktiv ist.
+This makes the production commit reproducible at any time.
 
 ## Hotfixes
 
-1. `git switch -c hotfix/<kurz> v1.2.0` (ab dem laufenden Release-Tag).
-2. Fix + Test, PR → `main`.
-3. Neues Patch-Tag `v1.2.1` auf `main`, deployen.
+1. Run `git switch -c hotfix/<kurz> v1.2.0`, from the current release tag.
+2. Fix the issue, add a test, and open a PR to `main`.
+3. Tag a new patch release `v1.2.1` on `main`, then deploy it.
 
-(Solange `main` nah am Release ist — der Normalfall bei kurzlebigen Branches — kann der
-Hotfix auch direkt ab `main` entstehen; der Tag-ab-Release-Weg ist die Absicherung,
-wenn `main` dem Release schon vorausgeeilt ist.)
+(When `main` stays close to the release, which is the normal case with short-lived branches, the
+hotfix can also start directly from `main`. The tag-based approach is a safeguard for when `main`
+has already moved ahead of the release.)
 
-## Datenbank-Migrationen
+## Database Migrations
 
-Migrationen sind Teil des Releases und müssen **rollback-fähig** bleiben:
+Migrations are part of the release. They must stay **rollback-capable**.
 
-- **Additiv/abwärtskompatibel** bevorzugen: erst Spalte/Tabelle hinzufügen und
-  doppelt schreiben/lesen, Altlast erst in einem späteren Release entfernen — so
-  scheitert ein App-Rollback nicht an einem bereits migrierten Schema.
-- Jede Migration hat ein `downgrade()`.
-- Alembic-Revisions-IDs **≤ 32 Zeichen** (`alembic_version` ist `varchar(32)`; längere
-  IDs brechen erst beim Deploy).
-- Der `migrate`-One-Shot-Service spielt `alembic upgrade head` vor `api`/`worker` ein
-  (siehe [Deployment](Deployment)).
+- Prefer **additive, backward-compatible** changes. Add a column or table first, and read and
+  write both the old and new forms. Remove the old form only in a later release. This way, an app
+  rollback never fails against an already-migrated schema.
+- Every migration has a `downgrade()`.
+- Alembic revision IDs stay **at or under 32 characters**. The `alembic_version` column is
+  `varchar(32)`, and a longer ID breaks only at deploy time.
+- The `migrate` one-shot service runs `alembic upgrade head` before `api` and `worker` start. See
+  [Deployment](Deployment).
 
-## Empfohlene Branch-Protection für `main`
+## Recommended Branch Protection for `main`
 
-- **Require a pull request before merging** — 1 Approval.
-- **Require status checks to pass** — CI-Gate: `ruff` + `basedpyright` + `pytest`
-  (inkl. Critical-Coverage-Gate) sowie `ng build` + `eslint` + `jest`.
-- **Require linear history** (Squash- oder Rebase-Merge).
+- **Require a pull request before merging** — 1 approval.
+- **Require status checks to pass** — The CI gate runs `ruff`, `basedpyright`, and `pytest`,
+  including the critical coverage gate, plus `ng build`, `eslint`, and `jest`.
+- **Require linear history**, using squash or rebase merges.
 - **Require branches to be up to date before merging.**
-- **Do not allow bypassing** (auch Admins) — Ausnahmen bewusst und dokumentiert.
+- **Do not allow bypassing**, including for admins. Document every exception on purpose.
 
-Secrets gehören ausschließlich in `deploy/.env` (per `.gitignore` geblockt) — nie in
-einen Branch committen.
+Secrets belong only in `deploy/.env`, which `.gitignore` blocks from commits. Never commit a
+secret to a branch.

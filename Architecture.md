@@ -1,14 +1,14 @@
 # Architecture
 
-## Komponenten
+## Components
 
-Ein Compose-Stack auf einer VM. Der einzige nach außen gebundene Port ist `web`
-(`127.0.0.1:8080`), davor sitzt ein **externer** Nginx Proxy Manager, der TLS
-terminiert. Alle übrigen Container hängen nur am internen Netz.
+The stack runs as `docker compose` on one VM. The only port bound outward is `web` at
+`127.0.0.1:8080`. An **external** Nginx Proxy Manager sits in front of it and terminates TLS. All
+other containers connect only to the internal network.
 
 ```
 Internet ──TLS──> Nginx Proxy Manager ──HTTP──> web (nginx)
-                                                  ├── /        SPA (Angular, statisch)
+                                                  ├── /        SPA (Angular, static)
                                                   └── /api ───> api (FastAPI)
                                                                  ├── postgres
                                                                  ├── redis
@@ -20,60 +20,62 @@ Internet ──TLS──> Nginx Proxy Manager ──HTTP──> web (nginx)
                                                                      livevote (WebSocket)
 ```
 
-- **api** — FastAPI (Python 3.13), uvicorn mit `--proxy-headers`. Alle Routen unter
-  `/api`. Registriert Module: auth, OAuth2, forms, applications, application_types,
-  flow, voting, livevote, protocol, notifications, budget, files, pdf, audit, admin,
-  deadlines, delegations, antiabuse.
-- **worker** — arq. Versendet Mails; Webhooks; scannen Anhänge (ClamAV); rendert PDFs
-  (pytex); refresht Budget-Rollup-Views (`refresh_budget_stats`, Cron 03:00);
-  Statuswechsel und Vote-Close stoßen denselben Job an.
-- **postgres** — Quelle der Wahrheit. Konfiguration und Antragsdaten als JSONB.
-  Migration T-01 via `migrate`-Container (alembic) vor api/worker-Start.
-- **redis** — arq-Broker, Rate-Limit-Zähler, Altcha-Replay-Schutz, Live-Vote-Pub/Sub.
-- **minio** — S3-kompatible Anhang-Speicherung. Backend-Anbindung aktiv (T-13).
-- **clamav** — Antivirus-Scan für Uploads (ClamAV-Daemon). Backend-Anbindung aktiv (T-13).
-- **pytex** — interner Markdown→PDF-Renderer (tectonic, FastAPI). Läuft auf egress-loser
-  Netzwerk (`pytex_net`, `internal: true`) — Compile-Time-Exec (#sec-audit) kann nicht
-  exfiltrieren. Siehe [Deployment](Deployment).
-- **altcha** — ALTCHA Sentinel, verifiziert Proof-of-Work-Captchas. Reale Anbindung aktiv.
-- **livevote** — WebSocket für Live-Abstimmungen. Server-Endpoint vorhanden (T-16).
+- **api** — FastAPI on Python 3.13. Uvicorn serves it with `--proxy-headers`. All routes live
+  under `/api`. It registers these modules: auth, OAuth2, forms, applications, application_types,
+  flow, voting, livevote, protocol, notifications, budget, files, pdf, audit, admin, deadlines,
+  delegations, and antiabuse.
+- **worker** — Runs on arq. It sends mail and delivers webhooks. It scans attachments with
+  ClamAV. It renders PDFs through pytex. It refreshes the budget rollup views
+  (`refresh_budget_stats`) on a cron job at 03:00. A status change or a vote close triggers the
+  same job.
+- **postgres** — The source of truth. It stores configuration and application data as JSONB. The
+  `migrate` container runs migration T-01 through alembic before api and worker start.
+- **redis** — The arq broker. It also handles rate-limit counters, Altcha replay protection, and
+  live-vote pub/sub.
+- **minio** — S3-compatible attachment storage. The backend connection is active (T-13).
+- **clamav** — Antivirus scanning for uploads through the ClamAV daemon. The backend connection is
+  active (T-13).
+- **pytex** — The internal Markdown-to-PDF renderer, built with tectonic and FastAPI. It runs on
+  an egress-free network (`pytex_net`, `internal: true`), so compile-time execution cannot
+  exfiltrate data (#sec-audit). See [Deployment](Deployment).
+- **altcha** — The ALTCHA Sentinel. It verifies proof-of-work captchas. The real connection is
+  active.
+- **livevote** — The WebSocket for live votes. The server endpoint exists (T-16).
 
-## Zwei tragende Ideen
+## Two Core Ideas
 
-**Config-as-versioned-JSON.** Formulare, Antragstypen und Flows sind keine fest
-verdrahtete Logik, sondern versionierte JSON-Konfiguration in Postgres. Eine
-Formularversion wird beim Anlegen eines Antrags gepinnt und ändert sich danach nie —
-ein alter Antrag bleibt also gegen genau das Schema validierbar, mit dem er eingereicht
-wurde. Auch eingereichte Antworten werden versioniert; Änderungen erzeugen eine neue
-Version samt Diff.
+**Config as versioned JSON.** Forms, application types, and flows are not hard-wired logic. They
+are versioned JSON configuration in Postgres. The system pins a form version when someone creates
+an application, and that version never changes afterward. This means an old application always
+stays valid against the exact schema it used at submission. The system also versions submitted
+answers. Each change creates a new version together with a diff.
 
-**Deklarativer Guard-Evaluator und JsonLogic-Subset, kein `eval`.** Übergänge in der
-Flow-Engine und Sichtbarkeits-/Compute-Regeln in Formularen werden als JSON-Bäume aus
-Whitelist-Operatoren ausgewertet — nie als ausgeführter Code.
+**Declarative guard evaluator and a JsonLogic subset, never `eval`.** The engine evaluates flow
+transitions and form visibility or compute rules as JSON trees of whitelisted operators. It never
+runs them as executable code.
 
-- `app/shared/guards.py` — Flow-Guards: **Bedingungen** (auto + manuell):
-  `deadlinePassed`, `applicantRoleIs`, `applicantCommitteeIs`, `budgetIs`,
-  `budgetFitsApplication`, `hasField`, `compare` (typisierter Vergleich über ein
-  Feld); **Akteur-Gates** (nur manuell): `roleIs`, `isInCommittee`, `actorIsApplicant`.
-  **Kombinatoren**: `and`, `or`, `not`. Unbekannte Operatoren werfen beim **Speichern**
-  der Config einen `GuardError`, nicht erst zur Laufzeit.
-- `app/shared/jsonlogic.py` — JsonLogic für Formular-`visibleIf`/`compute`: Vergleiche
-  (`==`, `!=`, `<`, `<=`, `>`, `>=`), `and`/`or`/`not`, Arithmetik (`+`, `-`, `*`, `/`),
-  `var` (Dot-Path), `in`. Ebenfalls mit Validierung beim Speichern.
+- `app/shared/guards.py` — Flow guards. **Conditions** (automatic and manual): `deadlinePassed`,
+  `applicantRoleIs`, `applicantCommitteeIs`, `budgetIs`, `budgetFitsApplication`, `hasField`, and
+  `compare`, which runs a typed comparison over one field. **Actor gates** (manual only):
+  `roleIs`, `isInCommittee`, `actorIsApplicant`. **Combinators**: `and`, `or`, `not`. An unknown
+  operator raises a `GuardError` when someone saves the config, not later at runtime.
+- `app/shared/jsonlogic.py` — JsonLogic for form `visibleIf` and `compute` rules. It supports
+  comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`), `and`, `or`, `not`, arithmetic (`+`, `-`, `*`,
+  `/`), `var` for a dot path, and `in`. It also validates the rules when someone saves them.
 
-## App-Aufbau
+## App Structure
 
-`create_app()` (`app/main.py`) lädt Settings, konfiguriert Logging, hängt vier
-Middlewares ein (Security-Header, Trace-Id, CSRF, Default-Write-Rate-Limit; CORS
-bewusst aus), registriert die problem+json-Fehlerhandler und mountet alle Modul-Router
-unter `/api`. Modelle registrieren sich in `Base.metadata`, woraus Alembic die
-Migrationen zieht. Lifespan initialisiert arq-Pool, Object-Storage, Live-Vote-Broker
-und Magic-Link-Bootstrap-Admin-Verwaltung.
+`create_app()` in `app/main.py` loads settings and configures logging. It adds four middlewares:
+security headers, trace ID, CSRF, and a default write rate limit. CORS stays off by design. It
+registers the problem+json error handlers and mounts every module router under `/api`. Models
+register themselves in `Base.metadata`, and Alembic derives migrations from this metadata. The
+lifespan hook sets up the arq pool, object storage, the live-vote broker, and magic-link bootstrap
+admin management.
 
-**Angular-Frontend**: SPA-Komponenten nutzen separate `.html`/`.scss`-Dateien (via
-`templateUrl`/`styleUrl`), nicht inline-Templates. Alle unter `frontend/src/app/`.
+**Angular frontend**: SPA components use separate `.html` and `.scss` files through `templateUrl`
+and `styleUrl`, not inline templates. All of them live under `frontend/src/app/`.
 
 ## Roadmap
 
-- E2E-Tests: Dev-Profile-Services für MailHog + Dev-Keycloak-Mock (profiles: [dev], kein
-  Consumer bislang).
+- E2E tests: Dev-profile services for MailHog and a dev Keycloak mock (`profiles: [dev]`). No
+  consumer uses them yet.
