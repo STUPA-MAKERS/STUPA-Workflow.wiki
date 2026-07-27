@@ -280,7 +280,7 @@ policy by its `key`. An admin can update the date, for example once per semester
 
 ## Delegations
 
-Delegations are bound to one meeting session. They are not blanket delegations. A
+Delegations are bound to one meeting. They are not blanket delegations. A
 member can self-serve: `GET` returns their own delegations, `POST` creates one and
 checks the deadline against the substitute pool, and `DELETE` revokes one. Admins
 with `admin.delegations` can view and revoke every delegation. A Gremium role with
@@ -367,11 +367,11 @@ for details.
 | 0007 | Adds OAuth2 authorization-server tables for authorization codes and access and refresh tokens. It stores each token only as a hash. |
 | 0008 | OAuth tokens. Adds a configurable lifetime (`access_ttl_seconds`) and lets `access_expires_at` be null. |
 | 0009 | Transition. Adds an optional color (#flow). |
-| 0010 | Application. Adds `email_confirmed_at`, for a 12-hour confirmation window on guest submissions. |
+| 0010 | Application. Adds `email_confirmed_at`, for a 12-hour confirmation window on applications submitted by a guest. |
 | 0011 | Protocol. Adds the `rendering` status, for an asynchronous render. The worker produces the PDF and sends mail, or falls back to draft. |
 | 0012 | Vote. Adds the `cancelled` status, so a manual transition can cancel a vote. |
 | 0013 | Transition. Adds `requires_action`. A task appears only when at least one transition sets this flag to true. |
-| 0014 | Adds session-bound delegations: `meeting_delegation`, `delegation_substitute`, and a Gremium deadline and external flag. |
+| 0014 | Adds meeting-bound delegations: `meeting_delegation`, `delegation_substitute`, and a Gremium deadline and external flag. |
 | 0015 | Removes the PII and anonymization feature (backlog #3). The platform never implemented it. |
 | 0016 | Adds per-user notification switches. `notification_preference` stores only the values that differ from the default. |
 | 0017 | Adds more granular global permissions (#6). It splits `admin.config` into `admin.site`, `admin.gremien`, and `admin.types`. It also splits `budget.manage` into `budget.structure` and `budget.book`. |

@@ -2,9 +2,11 @@
 
 ## Components
 
-The stack runs as `docker compose` on one VM. The only port bound outward is `web` at
-`127.0.0.1:8080`. An **external** Nginx Proxy Manager sits in front of it and terminates TLS. All
-other containers connect only to the internal network.
+The stack runs as `docker compose` on one VM. The `web` container publishes the only port
+reachable from the internet, at `127.0.0.1:8080`. An **external** Nginx Proxy Manager sits in
+front of it and terminates TLS. The `postgres` container also publishes a port,
+`127.0.0.1:5433`, bound to the loopback interface only, for the `admin-cli` tool. All other
+containers connect only to the internal network.
 
 ```
 Internet ──TLS──> Nginx Proxy Manager ──HTTP──> web (nginx)
@@ -22,8 +24,8 @@ Internet ──TLS──> Nginx Proxy Manager ──HTTP──> web (nginx)
 
 - **api** — FastAPI on Python 3.13. Uvicorn serves it with `--proxy-headers`. All routes live
   under `/api`. It registers these modules: auth, OAuth2, forms, applications, application_types,
-  flow, voting, livevote, protocol, notifications, budget, files, pdf, audit, admin, deadlines,
-  delegations, and antiabuse.
+  flow, voting, livevote, protocol, notifications, budget, calendar, files, pdf, audit,
+  config_revision, admin, deadlines, delegations, privacy, and antiabuse.
 - **worker** — Runs on arq. It sends mail and delivers webhooks. It scans attachments with
   ClamAV. It renders PDFs through pytex. It refreshes the budget rollup views
   (`refresh_budget_stats`) on a cron job at 03:00. A status change or a vote close triggers the
@@ -47,7 +49,7 @@ Internet ──TLS──> Nginx Proxy Manager ──HTTP──> web (nginx)
 **Config as versioned JSON.** Forms, application types, and flows are not hard-wired logic. They
 are versioned JSON configuration in Postgres. The system pins a form version when someone creates
 an application, and that version never changes afterward. This means an old application always
-stays valid against the exact schema it used at submission. The system also versions submitted
+stays valid against the exact schema it used at creation. The system also versions submitted
 answers. Each change creates a new version together with a diff.
 
 **Declarative guard evaluator and a JsonLogic subset, never `eval`.** The engine evaluates flow

@@ -18,7 +18,7 @@ exits. The services `api` and `worker` start only after `migrate` finishes succe
 
 After that:
 
-- SPA — <http://127.0.0.1:8080/>, the only host port
+- SPA — <http://127.0.0.1:8080/>, the only port reachable from the internet
 - Liveness — `/healthz` (web), `/api/health` (api)
 - OpenAPI — `/api/openapi.json`. The Swagger UI is at `/docs`.
 

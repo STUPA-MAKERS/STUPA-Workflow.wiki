@@ -77,8 +77,8 @@ in the body or header.
 
 ### Public endpoints
 
-- `POST /applications`: create an application. Anonymous submissions need an ALTCHA
-  check. Logged-in users skip the ALTCHA check.
+- `POST /applications`: create an application. An anonymous applicant needs an ALTCHA
+  check. A logged-in user skips the ALTCHA check.
 - `GET /altcha/challenge`: get an ALTCHA challenge for the CAPTCHA check.
 - `GET /site-config`: get the public branding and site configuration.
 

@@ -4,11 +4,13 @@ A compose stack runs on one VM, behind an **external** Nginx Proxy Manager.
 
 ## Topology
 
-The only host port is `web` at `127.0.0.1:8080`. All other containers connect only to
-the internal network. This blocks all internet ingress. Egress stays open for these
-cases. The worker container uses it for SMTP, WebDAV, and webhooks. The pytex container
-needs no live network, because it caches the tectonic bundle. The api container uses
-egress for OIDC.
+The `web` container publishes the only port reachable from the internet, at
+`127.0.0.1:8080`. The `postgres` container also publishes a port, `127.0.0.1:5433`, bound
+to the loopback interface only, for the `admin-cli` tool. All other containers connect
+only to the internal network. This blocks all internet ingress. Egress stays open for
+these cases. The worker container uses it for SMTP, WebDAV, and webhooks. The pytex
+container needs no live network, because it caches the tectonic bundle. The api container
+uses egress for OIDC.
 
 | Service | Role |
 |---|---|

@@ -49,7 +49,7 @@ Roles, permissions, and time-bound assignments live in the database, in the
 `role`, `role_permission`, `role_assignment`, and `group_mapping` tables. The
 `resolve_principal()` function collects valid assignments within the time
 window `valid_from ≤ now < valid_until`. It can also add roles from OIDC
-group-to-role mappings. It then aggregates the permissions. Migration 0003
+group-to-role mappings. It then aggregates the permissions. Migration 0002
 defines the default roles: admin, member, manager, protocol, and finance.
 
 The platform enforces RBAC with FastAPI dependencies, not decorators:
@@ -66,28 +66,39 @@ The `app/shared/permissions.py` file holds the authoritative permission
 catalog. It covers these areas.
 
 **Applications** — `application.read`, `application.read_all`,
-`application.create`, `application.transition`, `application.manage`,
-`application.edit_any`, `application.export`.
+`application.create`, `application.transition`,
+`application.force_status` (moves an application into any state directly and
+bypasses the flow guards, an action the audit log always records),
+`application.manage`, `application.edit_any`, `application.export`.
 
 **Forms and flows** — `form.configure`, `flow.configure`.
 
 **Votes** — `vote.cast` (only a human uses this, through the ballot endpoint,
 never an API token), `vote.manage`.
 
-**Meetings and protocols** — `meeting.manage`, `meeting.delete_finalized`,
-`protocol.finalize`.
+**Meetings and protocols** — `meeting.manage`,
+`meeting.view_all` (a global read-only permission across every Gremium),
+`meeting.delete_finalized`, `protocol.finalize`.
 
 **Budget** — `budget.view`, `budget.structure` (tree, fiscal year,
-allocations), `budget.book` (bookings, transfers), `budget.export`.
+allocations), `budget.book` (bookings, transfers),
+`budget.reconcile_ignore` (ignores a staged bank statement line), `budget.export`.
 
 **Accounts** — `account.manage`.
 
-**Webhooks and audit** — `webhook.manage`, `audit.read`, `audit.verify`.
+**Webhooks and audit** — `webhook.manage`, `audit.read`, `audit.verify`,
+`audit.revert` (reverts a config change from the audit log, a destructive
+action that is admin-only by default).
 
-**Per-page admin permissions** (granular, since migration 0019):
+**Privacy** — `privacy.manage`: GDPR erasure requests, principal and
+application deletion, the subject-access export, and the retention setting.
+
+**Per-page admin permissions** (granular, since migration 0026):
 - `admin.site` — site configuration
 - `admin.gremien` — Gremium management
 - `admin.types` — application types
+- `admin.types_delete` — deletes an application type (separate from
+  `admin.types`, because a form and a flow hang on the type)
 - `admin.roles` — role definitions
 - `admin.users` — users and role assignments
 - `admin.group_mappings` — IdP groups to roles
@@ -238,7 +249,10 @@ definition, in `app/modules/auth/oauth.py`:
 - `meetings:write` — meeting.manage, protocol.finalize
 - `forms:write` — form.configure
 - `flows:write` — flow.configure
-- `admin:write` — every admin.* permission, plus webhook.manage
+- `admin:write` — admin.site, admin.gremien, admin.types, admin.roles, admin.users,
+  admin.group_mappings, admin.gremium_roles, admin.delegations, admin.deadlines, and
+  webhook.manage. It does not include admin.notifications, admin.types_delete, or
+  privacy.manage.
 
 Scopes never cascade. No scope includes another scope. An admin stays capped
 at the granted scope, with no admin bypass through scopes. The agent pool

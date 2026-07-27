@@ -63,4 +63,5 @@ The backend works across all core modules. The team has implemented and tested t
 The frontend delivers the public apply wizard, status timeline, and dashboard. The team has also
 implemented the detail screens. All functional change requests for Q2 2026 are complete.
 
-Not yet built (roadmap): an E2E test suite with Playwright.
+The team also built a Playwright E2E suite for deterministic core journeys. See
+[Testing & CI](Testing-CI). It runs opt-in in CI today, not on every pull request.

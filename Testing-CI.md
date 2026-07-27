@@ -15,8 +15,8 @@ Backend (`backend/`):
 pip install -e '.[dev]'
 ruff check .                              # Lint
 basedpyright                              # Types, 0 errors
-pytest                                    # Unit suite (no Docker, 1474 tests)
-pytest --cov --cov-report=term-missing    # with coverage (gate 85%)
+pytest                                    # Unit suite (no Docker, 3409 tests)
+pytest --cov --cov-report=term-missing    # with coverage (gate 97%)
 pytest -m integration                     # testcontainers (needs Docker)
 ```
 
@@ -33,25 +33,25 @@ Frontend (`frontend/`):
 npm ci
 npm run lint                # ESLint
 npx tsc --noEmit           # TypeScript check
-npm test -- --coverage     # Jest and coverage (gate 80%)
+npm test -- --coverage     # Jest and coverage (gates 98/96/98/99%)
 npm run build              # Angular build
 npx playwright test        # E2E tests (against the real stack)
 ```
 
 ## Coverage Gates
 
-- **Backend total ≥ 85%** (lines and branches), enforced by
+- **Backend total ≥ 97%** (lines and branches), enforced by
   `[tool.coverage.report] fail_under`. This gate already fails the `be-unit` job.
-- **Frontend total ≥ 80%**, set in `jest.config.js` (statements 80, branches 70,
-  functions 75, lines 80).
+- **Frontend coverage**, set in `jest.config.js`: statements 98%, branches 96%,
+  functions 98%, and lines 99%.
 - **100% branch coverage** for critical modules: `auth`, `voting`, `flow`, `budget`,
   `webhooks`, and `audit`. The `scripts/coverage_critical.py` script enforces a separate
-  gate. It activates automatically once a module path exists. The `webhooks` module path
-  does not exist yet, so this gate is still inactive for it.
+  gate. It activates automatically once a module path exists. All six module paths exist
+  today, so the gate applies to every one of them.
 
 ## Test Strategy
 
-### Backend (1474 unit tests and an integration suite)
+### Backend (3409 unit tests and an integration suite)
 
 - **Unit suite (default)**: `pytest --cov` loads the app and the database URL from
   `.env`. It uses real SQLite or Postgres URLs only to validate settings. It needs no
@@ -73,9 +73,9 @@ which runs after `be-unit`.
 ### Frontend (Jest and Playwright)
 
 - **Jest** (`npm test --coverage`): unit and component tests (`.spec.ts`), written with
-  `@testing-library/angular`. The gate is 80% for statements and lines, 70% for branches,
-  and 75% for functions. Bootstrap and route-wiring files (the composition root) are
-  exempt. The build and the E2E suite cover them instead.
+  `@testing-library/angular`. The gate is 98% for statements, 96% for branches, 98% for
+  functions, and 99% for lines. Bootstrap and route-wiring files (the composition root)
+  are exempt. The build and the E2E suite cover them instead.
 
 - **ESLint** (`npm run lint`): checks code style and TypeScript errors
   (`@angular-eslint/eslint-plugin`).
@@ -111,18 +111,21 @@ protection. Jobs:
 | `detect` | checks whether `frontend/package.json` exists (gates the frontend jobs) |
 | `be-lint` | `ruff check` |
 | `be-typecheck` | `basedpyright` |
-| `be-unit` | `pytest --cov --cov-report=xml` (gate 85%), uploads the coverage XML as an artifact |
+| `be-unit` | `pytest --cov --cov-report=xml` (gate 97%), uploads the coverage XML as an artifact |
 | `be-integration` | `pytest -m integration` (testcontainers for Postgres and Redis) |
 | `be-contract` | Schemathesis against the running app, a real Postgres, and the migrations |
-| `be-deps-audit` | `pip-audit` against the resolved dependencies (CVE scan) |
-| `fe-unit` | ESLint, `tsc --noEmit`, Jest with coverage (gate 80%), `npm run build` |
-| `e2e` | Playwright against the real compose stack |
+| `fe-unit` | ESLint, `tsc --noEmit`, Jest with coverage (gates 98/96/98/99%), `npm run build` |
+| `e2e` | **opt-in**: Playwright against the real compose stack (label, dispatch, or variable) |
 | `coverage-gate` | 100% branch coverage for critical modules (`coverage_critical.py`) |
-| `image-build-smoke` | builds the backend image, then smoke-tests the container against `/api/health` |
+| `image-build-smoke` | on `main` pushes and manual runs only: builds the backend image, then smoke-tests the container against `/api/health` |
 | `pytex` | ruff, basedpyright, and pytest for `pytex/` (standalone) |
 | `compose` | `docker compose config -q` checks the topology |
 | `restore-smoke` | **opt-in**: backup, wipe, restore, verify (label, dispatch, or variable) |
 | `real-stack-smoke` | **opt-in**: full stack, core HTTP and WebSocket flows (label, dispatch, or variable) |
+
+A separate weekly workflow, `deps-audit.yml`, runs the `be-deps-audit` job: `pip-audit`
+against the resolved dependencies (CVE scan). It runs on a schedule and on every push to
+`main`, not as part of this pull-request gate.
 
 ### Contract Test
 
@@ -133,14 +136,14 @@ Schemathesis runs with `--checks all`, but the team excludes two checks on purpo
   well-formed but nonexistent magic-link token correctly returns 410. A random OIDC
   `code` correctly returns 400 or 404.
 
-Determinism: `--seed 1337` plus pinned versions (`schemathesis==4.21.1`,
-`hypothesis==6.155.2`) keep the run reproducible. The pinned seed prevents
+Determinism: `--seed 1337` plus pinned versions (`schemathesis==4.22.3`,
+`hypothesis==6.155.7`) keep the run reproducible. The pinned seed prevents
 nondeterminism from tool updates.
 
 ### E2E
 
-The `e2e` job runs on every pull request against the deterministic specs.
-`scripts/e2e.sh` does the following:
+The `e2e` job is opt-in (see Opt-in Jobs below). When it runs, it plays the
+deterministic specs. `scripts/e2e.sh` does the following:
 - Starts the real compose stack, with a unique `COMPOSE_PROJECT_NAME` and `down -v`
   after an abort.
 - Seeds an admin account and an application type as fixture state.
@@ -152,15 +155,16 @@ more than zero tests.
 
 ### Opt-in Jobs
 
-`restore-smoke` and `real-stack-smoke` are expensive, because of the full build and the
-ClamAV load. Both jobs are **opt-in**:
+`e2e`, `restore-smoke`, and `real-stack-smoke` are expensive, because of the full build,
+the compose stack, and the ClamAV load. All three jobs are **opt-in**:
 - Manual: go to Actions, then Run workflow (`workflow_dispatch`).
-- Per pull request: set the label `run-restore-smoke` or `run-real-stack-smoke`.
-- Permanent: set the repository variable `RUN_RESTORE_SMOKE` or
+- Per pull request: set the label `run-e2e`, `run-restore-smoke`, or
+  `run-real-stack-smoke`.
+- Permanent: set the repository variable `RUN_E2E`, `RUN_RESTORE_SMOKE`, or
   `RUN_REAL_STACK_SMOKE` to `true`.
 
-On a normal pull request run, both jobs show as *skipped*. This is neutral and does not
-block the merge.
+On a normal pull request run, all three jobs show as *skipped*. This is neutral and does
+not block the merge.
 
 ## Pre-commit
 
@@ -180,6 +184,6 @@ and `tsc`, run only in the `fe-unit` job and locally through `npm run lint` or
 ## Branch Protection (`main`)
 
 Required checks: `be-lint`, `be-typecheck`, `be-unit`, `be-integration`, `be-contract`,
-`be-deps-audit`, `coverage-gate`, `image-build-smoke`, `pytex`, and `compose`. It also
-requires `fe-unit` and `e2e` when the frontend exists. The branch needs a review. It
-blocks force-push and blocks bypass, even for admins.
+`coverage-gate`, `image-build-smoke`, `pytex`, and `compose`. It also requires `fe-unit`
+and `e2e` when the frontend exists. The branch needs a review. It blocks force-push and
+blocks bypass, even for admins.
